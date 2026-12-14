@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Audit an exported n8n workflow against 14 production and security rules, redact leaked secrets to environment variables, and download a client handoff report. Runs entirely in your browser; nothing is uploaded.">
+<title>FlowGuard for n8n - free workflow auditor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+<header class="site-header">
+  <h1>FlowGuard for n8n <span class="sub">free production and security audit for exported workflows</span></h1>
+  <p class="privacy" id="privacy-note">Your workflow is read in this tab and never leaves it. This page cannot make network requests (<code>connect-src 'none'</code>), has no analytics, fonts or CDNs, and does not store anything.</p>
+  <p class="egress"><button class="chip" type="button" id="btn-egress-test">Try to send data out</button> <span id="egress-result" role="status" aria-live="polite">Not tested yet.</span></p>
+</header>
+
+<main>
+  <section aria-labelledby="h-input">
+    <h2 id="h-input">1. Load a workflow</h2>
+    <div class="row" id="preset-row">
+      <span class="label">Try an example:</span>
+      <button class="chip" type="button" data-preset="leaky" aria-pressed="false">Leaky Agency Lead-Router</button>
+      <button class="chip" type="button" data-preset="billing" aria-pressed="false">Silent-Fail Billing Sync</button>
+      <button class="chip" type="button" data-preset="hardened" aria-pressed="false">Production-Hardened Intake</button>
+    </div>
+    <p class="hint" id="preset-blurb"></p>
+    <div class="dropzone" id="dropzone">
+      <label class="label" for="file-input">Or choose or drop an exported <code>.json</code> file (read locally, 2 MB max)</label>
+      <input id="file-input" type="file" accept=".json,application/json">
+      <span id="file-status" role="status" aria-live="polite"></span>
+    </div>
+    <label class="label" for="workflow-input">Workflow JSON (in n8n: select all nodes, copy, paste here; or Download the workflow)</label>
+    <textarea id="workflow-input" spellcheck="false" autocomplete="off" rows="16"></textarea>
+    <p class="error" id="parse-error" role="alert" hidden></p>
+  </section>
+
+  <section aria-labelledby="h-summary">
+    <h2 id="h-summary">2. Audit result</h2>
+    <p class="verdict" id="verdict" role="status" aria-live="polite"></p>
+    <div class="cards">
+      <div class="card"><span class="num" id="count-errors">0</span><span class="cap">Errors</span></div>
+      <div class="card"><span class="num" id="count-warnings">0</span><span class="cap">Warnings</span></div>
+      <div class="card"><span class="num" id="count-nodes">0</span><span class="cap">Nodes</span></div>
+      <div class="card"><span class="num" id="count-rules">0</span><span class="cap">Rules clean (of 14)</span></div>
+    </div>
+    <div class="row">
+      <span class="label">Show:</span>
+      <button class="chip" type="button" data-filter="all" aria-pressed="true">All</button>
+      <button class="chip" type="button" data-filter="error" aria-pressed="false">Errors</button>
+      <button class="chip" type="button" data-filter="warning" aria-pressed="false">Warnings</button>
+    </div>
+    <table class="findings" id="findings">
+      <thead><tr><th>Severity</th><th>Rule</th><th>Node</th><th>Issue and fix</th></tr></thead>
+      <tbody id="findings-body"></tbody>
+    </table>
+    <p class="hint" id="findings-empty" hidden>No findings.</p>
+    <h3>Rule checklist</h3>
+    <ul class="plain" id="rule-list"></ul>
+  </section>
+
+  <section aria-labelledby="h-export">
+    <h2 id="h-export">3. Fix and hand off</h2>
+    <p class="hint">The sanitized copy replaces every detected secret with <code>={{ $env.NAME }}</code> and adds a timeout, safe retries and an execution timeout where they are missing. Nodes, positions and connections are kept; only a node name that itself contains a secret is renamed, and its connections follow. Review it before importing.</p>
+    <p id="sanitize-summary" role="status" aria-live="polite"></p>
+    <ul class="plain" id="env-list"></ul>
+    <div class="row">
+      <button class="primary" type="button" id="btn-sanitized" disabled>Download sanitized workflow (.json)</button>
+      <button class="primary" type="button" id="btn-report-md" disabled>Download client report (.md)</button>
+      <button class="primary" type="button" id="btn-report-json" disabled>Download report data (.json)</button>
+    </div>
+    <p id="export-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section aria-labelledby="h-about">
+    <h2 id="h-about">About this audit</h2>
+    <p>FlowGuard reads the exported JSON only. It checks secrets, webhook authentication, error workflows, timeouts, retries, swallowed errors, plain http, unsafe code, broken graphs, loops, import validity, legacy nodes, idempotency and batch limits. It does not run your workflow, see credentials stored inside n8n, or prove your logic is correct; the deduplication and error-branch checks are heuristics.</p>
+    <p>A pack of five production blueprints ($49) and a fixed-price custom build ($299) are being prepared. They are not on sale yet and there is no checkout link on this page.</p>
+  </section>
+</main>
+<footer>
+  <p>FlowGuard for n8n 1.0.0. n8n is a trademark of n8n GmbH; this independent tool is not affiliated with or endorsed by n8n GmbH.</p>
+</footer>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

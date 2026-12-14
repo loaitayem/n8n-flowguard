@@ -1,0 +1,13 @@
+n8n Production Blueprints v1.0 - licence
+
+You may:
+- import, run and modify these workflow files in your own n8n instances;
+- use them, modified or not, inside workflows you build and deliver for your clients.
+
+You may not:
+- resell, share or redistribute the pack or any blueprint file on its own, in a public repository, a template marketplace or any download;
+- present the pack as your own product.
+
+The files are provided as is, without warranty of any kind. They were validated statically and have not been run on every n8n version; you are responsible for testing them before production use and for the secrets, credentials and data you connect to them.
+
+n8n is a trademark of n8n GmbH. This pack is independent and not affiliated with or endorsed by n8n GmbH.

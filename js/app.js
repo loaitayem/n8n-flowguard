@@ -1,0 +1,166 @@
+// Page controller. All user-controlled text (workflow JSON, node names, file names, findings) reaches the DOM through
+// textContent only; this file never builds markup from strings.
+import { MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
+import { PRESETS, DEFAULT_PRESET, presetJson } from './presets.js';
+
+const $ = (id) => document.getElementById(id);
+const state = { filter: 'all', run: 0, workflow: null, result: null, sanitized: null, preset: null };
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function setPreset(id) {
+  state.preset = id;
+  for (const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', String(b.dataset.preset === id));
+  const preset = PRESETS.find((p) => p.id === id);
+  $('preset-blurb').textContent = preset ? preset.blurb : '';
+}
+
+function verdictText(result) {
+  const s = result.summary;
+  if (result.verdict === 'PASS') return `PASS: no findings across ${plural(s.nodes, 'node', 'nodes')}; all ${s.rulesChecked} rules are clean.`;
+  return `${result.verdict}: ${plural(s.errors, 'error', 'errors')} and ${plural(s.warnings, 'warning', 'warnings')} across ${plural(s.nodes, 'node', 'nodes')}; ${s.rulesPassed} of ${s.rulesChecked} rules are clean.`;
+}
+
+function renderFindings() {
+  const rows = state.result ? state.result.findings.filter((f) => state.filter === 'all' || f.severity === state.filter) : [];
+  $('findings-body').replaceChildren(...rows.map((f) => {
+    const tr = el('tr');
+    tr.dataset.severity = f.severity;
+    tr.dataset.rule = f.rule;
+    const issue = el('td', 'issue');
+    issue.append(el('span', 'msg', f.message), el('span', 'fix', `Fix: ${f.fix}`));
+    tr.append(el('td', `sev ${f.severity}`, f.severity), el('td', 'rule', f.rule), el('td', 'node', f.node === null ? '(workflow)' : f.node), issue);
+    return tr;
+  }));
+  $('findings-empty').hidden = !state.result || rows.length > 0;
+}
+
+function renderRules() {
+  const source = state.result ? state.result.rules : RULES.map((r) => ({ id: r.id, title: r.title, count: 0, status: 'pass' }));
+  $('rule-list').replaceChildren(...source.map((r) => {
+    const li = el('li');
+    li.dataset.rule = r.id;
+    li.dataset.status = state.result ? r.status : 'idle';
+    li.append(el('strong', '', `${r.id} `), document.createTextNode(`${r.title}: `), el('span', 'state', !state.result ? 'not run' : r.status === 'pass' ? 'pass' : plural(r.count, 'finding', 'findings')));
+    return li;
+  }));
+}
+
+function renderSanitizer() {
+  const s = state.sanitized;
+  $('btn-sanitized').disabled = !s;
+  $('btn-report-md').disabled = !s;
+  $('btn-report-json').disabled = !s;
+  if (!s) {
+    $('sanitize-summary').textContent = '';
+    $('env-list').replaceChildren();
+    return;
+  }
+  const secrets = s.changes.filter((c) => c.action.startsWith('redacted')).length;
+  $('sanitize-summary').textContent = `Sanitized copy: ${plural(secrets, 'secret', 'secrets')} redacted to ${plural(s.envVars.length, 'environment variable', 'environment variables')}, ${plural(s.changes.length - secrets, 'safe default', 'safe defaults')} added. Findings after: ${plural(s.after.summary.errors, 'error', 'errors')}, ${plural(s.after.summary.warnings, 'warning', 'warnings')} (the rest need your decisions).`;
+  $('env-list').replaceChildren(...s.envVars.map((name) => el('li', 'env', name)));
+}
+
+function renderAll() {
+  const r = state.result;
+  const s = r ? r.summary : { errors: 0, warnings: 0, nodes: 0, rulesPassed: 0 };
+  $('count-errors').textContent = String(s.errors);
+  $('count-warnings').textContent = String(s.warnings);
+  $('count-nodes').textContent = String(s.nodes);
+  $('count-rules').textContent = String(s.rulesPassed);
+  $('verdict').textContent = r ? verdictText(r) : '';
+  renderFindings();
+  renderRules();
+  renderSanitizer();
+}
+
+function runAudit() {
+  const out = auditText($('workflow-input').value);
+  if (out.ok) {
+    state.workflow = out.workflow;
+    state.result = out.result;
+    state.sanitized = sanitizeWorkflow(out.workflow);
+    $('parse-error').hidden = true;
+    $('parse-error').textContent = '';
+  } else {
+    state.workflow = null;
+    state.result = null;
+    state.sanitized = null;
+    const empty = !$('workflow-input').value.trim();
+    $('parse-error').hidden = empty;
+    $('parse-error').textContent = empty ? '' : out.error;
+  }
+  renderAll();
+  if (!out.ok) $('verdict').textContent = $('workflow-input').value.trim() ? 'Nothing to audit yet: fix the JSON above.' : 'Load a workflow to audit it.';
+  document.body.dataset.audit = String(++state.run);
+}
+
+function download(filename, mime, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('export-status').textContent = `Downloaded ${filename} (${text.length} characters). Nothing was uploaded.`;
+}
+
+function currentReport() {
+  return buildReport(state.workflow, state.result, state.sanitized);
+}
+
+function loadFile(file) {
+  if (!file) return;
+  if (file.size > MAX_INPUT_CHARS) { $('file-status').textContent = `${file.name} is larger than 2 MB; audit one workflow at a time.`; return; }
+  const reader = new FileReader();
+  reader.addEventListener('load', () => {
+    $('workflow-input').value = String(reader.result);
+    setPreset(null);
+    $('file-status').textContent = `Loaded ${file.name} (${file.size} bytes) in this tab; nothing was uploaded.`;
+    runAudit();
+  });
+  reader.addEventListener('error', () => { $('file-status').textContent = `Could not read ${file.name}.`; });
+  reader.readAsText(file);
+}
+
+function wire() {
+  for (const b of document.querySelectorAll('[data-preset]')) {
+    b.addEventListener('click', () => { $('workflow-input').value = presetJson(b.dataset.preset); setPreset(b.dataset.preset); $('file-status').textContent = ''; runAudit(); });
+  }
+  for (const b of document.querySelectorAll('[data-filter]')) {
+    b.addEventListener('click', () => {
+      state.filter = b.dataset.filter;
+      for (const o of document.querySelectorAll('[data-filter]')) o.setAttribute('aria-pressed', String(o === b));
+      renderFindings();
+    });
+  }
+  $('workflow-input').addEventListener('input', () => { setPreset(null); runAudit(); });
+  $('file-input').addEventListener('change', (e) => loadFile(e.target.files[0]));
+  const zone = $('dropzone');
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); loadFile(e.dataTransfer && e.dataTransfer.files[0]); });
+  $('btn-sanitized').addEventListener('click', () => download('flowguard-sanitized-workflow.json', 'application/json', `${JSON.stringify(state.sanitized.workflow, null, 2)}\n`));
+  $('btn-report-md').addEventListener('click', () => download('flowguard-report.md', 'text/markdown', reportToMarkdown(currentReport())));
+  $('btn-report-json').addEventListener('click', () => download('flowguard-report.json', 'application/json', `${JSON.stringify(currentReport(), null, 2)}\n`));
+  $('btn-egress-test').addEventListener('click', async () => {
+    const attempts = [fetch('https:/' + '/example.com/flowguard-probe', { mode: 'no-cors' }), fetch(location.href)];
+    const settled = await Promise.allSettled(attempts);
+    const blocked = settled.every((s) => s.status === 'rejected');
+    $('egress-result').textContent = blocked ? "Blocked by the browser: this page cannot send data out (connect-src 'none')." : 'WARNING: a request was not blocked.';
+  });
+}
+
+wire();
+$('workflow-input').value = presetJson(DEFAULT_PRESET);
+setPreset(DEFAULT_PRESET);
+runAudit();
