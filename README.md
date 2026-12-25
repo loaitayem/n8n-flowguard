@@ -49,3 +49,5 @@ Made by [Fabroq](https://fabroq.com) with AI assistance. Independent, not affili
 ## License
 
 Free to use, not to resell. See [LICENSE](LICENSE).
+
+© 2026 FABROQ LLC. Terms of use: see [LICENSE](LICENSE).
