@@ -45,3 +45,7 @@ It reads the exported file and runs nothing. It cannot see your credentials, you
 Plain HTML, CSS and JavaScript without a build step. Download this repository and open `index.html` through any local web server.
 
 Made by [Fabroq](https://fabroq.com) with AI assistance. Independent, not affiliated with or endorsed by n8n GmbH; n8n is a trademark of n8n GmbH.
+
+## License
+
+Free to use, not to resell. See [LICENSE](LICENSE).

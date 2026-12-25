@@ -1,13 +1,24 @@
-n8n Production Blueprints v1.0 - licence
+Free to use, not to resell
 
-You may:
-- import, run and modify these workflow files in your own n8n instances;
-- use them, modified or not, inside workflows you build and deliver for your clients.
+Copyright (c) 2026 FABROQ LLC. All rights reserved.
 
-You may not:
-- resell, share or redistribute the pack or any blueprint file on its own, in a public repository, a template marketplace or any download;
-- present the pack as your own product.
+You may, for free:
+- use this software at home or at work, also for paid work of your own;
+- read the code and change your own copy for your own use.
+What you make or check with this software belongs to you.
 
-The files are provided as is, without warranty of any kind. They were validated statically and have not been run on every n8n version; you are responsible for testing them before production use and for the secrets, credentials and data you connect to them.
+You may not do the following without our written permission:
+- sell, rent or license this software to others, changed or unchanged;
+- publish it or pass it on, alone or inside another product or service;
+- remove this notice or present the software as your own.
 
-n8n is a trademark of n8n GmbH. This pack is independent and not affiliated with or endorsed by n8n GmbH.
+To ask for permission, write to us through https://fabroq.com.
+
+Paid features need a license that you buy from us. Its terms come with it.
+Parts made by others stay under their own licenses.
+Versions we published earlier keep the terms they came with.
+Nothing here takes away a right that the law or the rules of the website
+where you found this code give you.
+
+This software is provided as is, without warranty of any kind. As far as the
+law allows, FABROQ LLC is not liable for damage that comes from using it.
