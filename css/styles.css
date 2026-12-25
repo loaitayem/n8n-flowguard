@@ -42,3 +42,4 @@ td .fix { display: block; color: var(--mut); font-size: .9em; }
 .plain li[data-status="warn"] .state { color: var(--warn); }
 .state { font-weight: 600; }
 footer { color: var(--mut); font-size: .9rem; padding-bottom: 32px; margin-top: 24px; }
+footer a { color: inherit; }
