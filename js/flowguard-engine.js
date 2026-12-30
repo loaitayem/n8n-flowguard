@@ -14,7 +14,7 @@ export const RULES = Object.freeze([
 	{ id: 'FG-010', title: 'Loop without an exit guard', severity: 'error' },
 	{ id: 'FG-011', title: 'Duplicate names or missing typeVersion (breaks import)', severity: 'error' },
 	{ id: 'FG-012', title: 'Deprecated or community node', severity: 'warning' },
-	{ id: 'FG-013', title: 'External write without idempotency or deduplication', severity: 'warning' },
+	{ id: 'FG-013', title: 'Possible repeat without idempotency or deduplication', severity: 'warning' },
 	{ id: 'FG-014', title: 'Unbounded batch or missing executionTimeout', severity: 'warning' },
 ]);
 const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
@@ -678,6 +678,7 @@ function reachedFrom(graph, starts, closed) {
 	return seen;
 }
 // Each sentence says what the connections and settings show, never what a step in between does.
+// A web request may only read, whatever its method: it is called a request, and what repeats is the sending.
 const TWICE = 'If the same event or mail arrives twice, it could be written twice.';
 function ruleIdempotency(wf, out, graph) {
 	const starts = graph.nodes.filter((n) => isActive(n) && graph.byName.has(nameOf(n)) && isTriggerType(typeOf(n)) && !NON_EXTERNAL_TRIGGERS.has(typeOf(n))).map(nameOf);
@@ -696,18 +697,19 @@ function ruleIdempotency(wf, out, graph) {
 		const weak = before.find((a) => isActive(a) && looksBack(a) && !stopsRepeats(a));
 		const oneRun = before.find((a) => isActive(a) && typeOf(a) === T('removeDuplicates') && !looksBack(a) && params(a).operation !== 'clearDeduplicationHistory');
 		const hint = [n, ...before].find((a) => typeOf(a) !== T('removeDuplicates') && (REPEAT_HINT.test(nameOf(a)) || REPEAT_HINT.test(JSON.stringify(params(a)))));
-		let message = `An inbound event can reach this write, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${TWICE}`;
-		if (leak && !around.has(nameOf(n))) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far.`;
-		else if (leak) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}", and also on a path around that step. Check whether a repeat can get this far on either of them.`;
-		else if (guards.length) message = (show) => `There is a path to this write that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${TWICE}`;
+		const it = isHttp(asStep(n)) ? 'request' : 'write', again = it === 'request' ? 'If the same event or mail arrives twice, this request could be sent twice.' : TWICE;
+		let message = `An inbound event can reach this ${it}, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${again}`;
+		if (leak && !around.has(nameOf(n))) message = (show) => `This ${it} is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far.`;
+		else if (leak) message = (show) => `This ${it} is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}", and also on a path around that step. Check whether a repeat can get this far on either of them.`;
+		else if (guards.length) message = (show) => `There is a path to this ${it} that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${again}`;
 		else if (weak) message = isEmptyValue(comparedValue(params(weak)))
-			? (show) => `"${show(nameOf(weak))}" has no value to compare, so it does not recognise a repeat. ${TWICE}`
+			? (show) => `"${show(nameOf(weak))}" has no value to compare, so it does not recognise a repeat. ${again}`
 			: isFixedText(comparedValue(params(weak))) ? (show) => `"${show(nameOf(weak))}" compares the same text for every event. Compare the event or message ID, as an expression.`
 			: (show) => `"${show(nameOf(weak))}" looks at previous runs. Check that the value it compares stays the same when the same event arrives again and differs for each new event.`;
 		else if (oneRun) message = (show) => `"${show(nameOf(oneRun))}" compares only the items of one run. The same event or mail arriving again starts a new run, and this step does not look back at the old one.`;
-		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this write again?`;
+		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this ${it} again?`;
 		if (mayOnlyRead(n)) { const say = message; message = (show) => `If this step changes data: ${typeof say === 'function' ? say(show) : say}`; }
-		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', message, 'On every path to this write, add Remove Duplicates with the operation "Remove Items Processed in Previous Executions". Compare the event or message ID, so that the same event always gives the same value. For a web request you can send that ID as an Idempotency-Key header instead, if the service supports it.'));
+		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', message, `On every path to this ${it}, add Remove Duplicates with the operation "Remove Items Processed in Previous Executions". Compare the event or message ID, so that the same event always gives the same value. For a web request you can send that ID as an Idempotency-Key header instead, if the service supports it.`));
 	});
 }
 function ruleBatches(wf, out, graph) {
@@ -1022,7 +1024,7 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 				continue;
 			} else {
 				item.message = f.rule === 'FG-013'
-					? 'FlowGuard no longer detects this issue. Check that the step prevents duplicate writes.'
+					? 'FlowGuard no longer detects this issue. Check that the step stops a repeated event.'
 					: 'FlowGuard no longer detects this issue. Check the original finding before running the copy.';
 			}
 			item.review = true;
@@ -1032,7 +1034,7 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 	const rules = result.rules.map(r => ({ id: r.id, before: r.count, after: open.filter(f => f.rule === r.id).length }));
 	let summary = '';
 	if (fixed.length === 1 && result.findings.length === 1 && open.length === 1 && open[0].firstSeen && open[0].rule === 'FG-013') {
-		summary = `The copy resolved the original finding. One new warning appeared on ${open[0].node}. Check for duplicate writes.`;
+		summary = `The copy resolved the original finding. One new warning appeared on ${open[0].node}. Check what a repeated event does there.`;
 	}
 	return { fixed, open, rules, summary };
 }

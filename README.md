@@ -32,7 +32,7 @@ A private value can still appear in a field or variable name in the copy. Check 
 | FG-010 | Loop without an exit guard | error |
 | FG-011 | Duplicate names or missing typeVersion (breaks import) | error |
 | FG-012 | Deprecated or community node | warning |
-| FG-013 | External write without idempotency or deduplication | warning |
+| FG-013 | Possible repeat without idempotency or deduplication | warning |
 | FG-014 | Unbounded batch or missing executionTimeout | warning |
 
 ## Your workflow stays with you
