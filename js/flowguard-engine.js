@@ -1,5 +1,5 @@
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 export const MAX_INPUT_CHARS = 2000000;
 export const RULES = Object.freeze([
 	{ id: 'FG-001', title: 'Hardcoded secrets, tokens and keys', severity: 'error' },
@@ -764,6 +764,39 @@ export function sanitizeWorkflow(workflow) {
 export function escapeMarkdownCell(value) {
 	return String(value === null || value === undefined ? '' : value).replace(/\r\n|\r|\n/g, ' ').replace(/[\\`*_[\]<>|~]/g, '\\$&');
 }
+// The same changes, in words a client understands.
+const PLAIN = { 'FG-004': 'Gives up after 30 seconds', 'FG-005': 'Tries again, 3 times at most', 'FG-014': 'A run stops after 5 minutes' };
+// Which findings the sanitized copy settles and which stay open. "Open" is always the whole audit of the copy, so nothing
+// the copy still shows can be reported as fixed; a finding counts as fixed only when no finding of its rule is left over for it.
+export function compareWithCopy(workflow, result, sanitized) {
+	const before = nodesOf(workflow);
+	const oldName = new Map(nodesOf(sanitized.workflow).map((n, i) => [nameOf(n), before[i] ? nameOf(before[i]) : nameOf(n)]));
+	const newName = new Map([...oldName].map(([now, old]) => [old, now]));
+	const left = result.findings.map((f) => ({ f, node: f.node }));
+	const after = sanitized.after.findings.map((f) => ({ f, node: oldName.has(f.node) ? oldName.get(f.node) : f.node, met: false }));
+	const same = [
+		(a, b) => a.f.rule === b.f.rule && a.node === b.node && a.f.path === b.f.path && a.f.message === b.f.message,
+		(a, b) => a.f.rule === b.f.rule && a.node === b.node && a.f.path === b.f.path,
+		(a, b) => a.f.rule === b.f.rule && a.node === b.node,
+		(a, b) => a.f.rule === b.f.rule,
+	];
+	for (const eq of same) {
+		for (const a of after) {
+			if (a.met) continue;
+			const at = left.findIndex((b) => eq(a, b));
+			if (at >= 0) { left.splice(at, 1); a.met = true; }
+		}
+	}
+	const fixed = left.map(({ f }) => {
+		const now = newName.has(f.node) ? newName.get(f.node) : f.node;
+		const mine = sanitized.changes.filter((c) => c.rule === f.rule && (c.node === now || c.node === f.node));
+		const done = mine.filter((c) => c.path === f.path);
+		const said = [...new Set((done.length ? done : mine).map((c) => (c.env ? `Key taken out; the step now reads ${c.env}` : PLAIN[c.rule] || c.action)))];
+		return { rule: f.rule, severity: f.severity, node: now, message: f.message, change: said.join('; ') || 'No longer found in the copy' };
+	});
+	const rules = result.rules.map((r) => ({ id: r.id, before: r.count, after: sanitized.after.findings.filter((f) => f.rule === r.id).length }));
+	return { fixed, open: sanitized.after.findings, rules };
+}
 export function buildReport(workflow, result, sanitized) {
 	const name = isObj(workflow) && typeof workflow.name === 'string' ? workflow.name : '(unnamed workflow)';
 	return {
@@ -776,26 +809,42 @@ export function buildReport(workflow, result, sanitized) {
 		rules: result.rules,
 		findings: result.findings,
 		sanitizer: sanitized ? { envVars: sanitized.envVars, changes: sanitized.changes, errorsAfter: sanitized.after.summary.errors, warningsAfter: sanitized.after.summary.warnings } : null,
+		comparison: sanitized ? compareWithCopy(workflow, result, sanitized) : null,
 	};
 }
 export function reportToMarkdown(report) {
 	const e = escapeMarkdownCell;
+	const c = report.comparison;
 	const lines = [];
-	lines.push(`# FlowGuard audit: ${e(report.workflow.name)}`, '');
-	lines.push(`Verdict: **${report.verdict}** - ${report.summary.errors} errors, ${report.summary.warnings} warnings, ${report.workflow.nodes} nodes, ${report.summary.rulesPassed} of ${report.summary.rulesChecked} rules clean.`, '');
-	lines.push(`> ${e(report.note)}`, '');
-	lines.push('## Rule checklist', '', '| Rule | Check | Result |', '| --- | --- | --- |');
-	for (const r of report.rules) lines.push(`| ${r.id} | ${e(r.title)} | ${r.status === 'pass' ? 'pass' : `${r.count} finding${r.count === 1 ? '' : 's'}`} |`);
-	lines.push('', '## Findings', '');
-	if (!report.findings.length) lines.push('No findings.');
+	const table = (head, rows) => { lines.push(`| ${head.join(' | ')} |`, `|${' --- |'.repeat(head.length)}`, ...rows.map((r) => `| ${r.join(' | ')} |`), ''); };
+	const step = (f) => e(f.node === null ? '(whole workflow)' : f.node);
+	const times = (n) => (n ? `${n} finding${n === 1 ? '' : 's'}` : 'clean');
+	lines.push(`# FlowGuard report: ${e(report.workflow.name)}`, '');
+	if (!report.findings.length) lines.push(`No findings in ${report.workflow.nodes} nodes; all ${report.summary.rulesChecked} rules are clean.`, '');
+	else if (!c) lines.push(`**${report.summary.errors} errors and ${report.summary.warnings} warnings in ${report.workflow.nodes} nodes.**`, '');
 	else {
-		lines.push('| Severity | Rule | Node | Issue | Fix |', '| --- | --- | --- | --- | --- |');
-		for (const f of report.findings) lines.push(`| ${f.severity} | ${f.rule} | ${e(f.node === null ? '(workflow)' : f.node)} | ${e(f.message)} | ${e(f.fix)} |`);
+		lines.push(`**The original had ${report.findings.length} finding${report.findings.length === 1 ? '' : 's'}. The sanitized copy settles ${c.fixed.length}; ${c.open.length} still need${c.open.length === 1 ? 's' : ''} a decision.**`, '');
+		table(['', 'Original', 'Sanitized copy'], [['Errors', report.summary.errors, report.sanitizer.errorsAfter], ['Warnings', report.summary.warnings, report.sanitizer.warningsAfter], [`Rules clean, of ${c.rules.length}`, c.rules.filter((r) => !r.before).length, c.rules.filter((r) => !r.after).length]]);
+	}
+	lines.push(`> ${e(report.note)}`, '');
+	if (c && report.findings.length) {
+		lines.push('## Settled in the sanitized copy', '');
+		if (c.fixed.length) table(['Level', 'Rule', 'Step', 'Found in the original', 'Changed in the copy'], c.fixed.map((f) => [f.severity, f.rule, step(f), e(f.message), e(f.change)]));
+		else lines.push('Nothing. Every finding below needs a decision.', '');
+	}
+	const open = c ? c.open : report.findings;
+	if (report.findings.length || open.length) {
+		lines.push('## Still needs a decision', '');
+		if (open.length) table(['Level', 'Rule', 'Step', 'What is open', 'How to settle it'], open.map((f) => [f.severity, f.rule, step(f), e(f.message), e(f.fix)]));
+		else lines.push('Nothing. The copy has no findings under these rules.', '');
 	}
 	if (report.sanitizer && report.sanitizer.envVars.length) {
-		lines.push('', '## Environment variables to create', '', 'Set these on your n8n instance (names only; the values stay with you):', '');
+		lines.push('## Keys to replace', '', 'These keys stood in the workflow file. Make new ones where they came from, then set them on your n8n instance under these names. The old values are not in this report.', '');
 		for (const v of report.sanitizer.envVars) lines.push(`- \`${v}\``);
+		lines.push('');
 	}
-	lines.push('', '## Limits of this audit', '', '- It reads the exported JSON only. It cannot see credentials stored inside n8n, your instance settings, or runtime behaviour.', '- Deduplication and error-branch checks are heuristics on names and wiring, not proof that the logic is correct.', '');
+	lines.push('## All rules', '');
+	table(c ? ['Rule', 'Check', 'Original', 'Sanitized copy'] : ['Rule', 'Check', 'Result'], report.rules.map((r, i) => [r.id, e(r.title), times(r.count), ...(c ? [times(c.rules[i].after)] : [])]));
+	lines.push('## Limits of this check', '', '- It reads the exported file only. It cannot see credentials stored inside n8n, your instance settings, or what happens when the workflow runs.', '- The checks for duplicates and error branches look at names and connections. They do not prove that the logic is right.', '');
 	return lines.join('\n');
 }

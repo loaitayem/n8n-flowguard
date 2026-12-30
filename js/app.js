@@ -1,6 +1,6 @@
 // Page controller. All user-controlled text (workflow JSON, node names, file names, findings) reaches the DOM through
 // textContent only; this file never builds markup from strings.
-import { MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
+import { MAX_INPUT_CHARS, RULES, auditText, buildReport, compareWithCopy, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
 import { PRESETS, DEFAULT_PRESET, presetJson } from './presets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -53,6 +53,30 @@ function renderRules() {
 	}));
 }
 
+function renderComparison() {
+	const c = state.sanitized && state.result.findings.length ? compareWithCopy(state.workflow, state.result, state.sanitized) : null;
+	$('compare').hidden = !c;
+	if (!c) return;
+	// One remark for several steps stands once, with the steps before it.
+	const items = (list, words) => {
+		const groups = new Map();
+		for (const f of list) {
+			const key = JSON.stringify([f.rule, f.message, words(f)]);
+			if (!groups.has(key)) groups.set(key, []);
+			groups.get(key).push(f);
+		}
+		return [...groups.values()].map((same) => {
+			const li = el('li');
+			li.append(el('strong', '', same.map((f) => (f.node === null ? 'Whole workflow' : f.node)).join(' · ')), el('span', 'msg', same[0].message), el('span', 'fix', words(same[0])));
+			return li;
+		});
+	};
+	$('fixed-head').textContent = `Settled in the copy: ${c.fixed.length}`;
+	$('open-head').textContent = `Needs your decision: ${c.open.length}`;
+	$('fixed-list').replaceChildren(...(c.fixed.length ? items(c.fixed, (f) => `Done: ${f.change}`) : [el('li', 'none', 'Nothing could be settled without you.')]));
+	$('open-list').replaceChildren(...(c.open.length ? items(c.open, (f) => `To do: ${f.fix}`) : [el('li', 'none', 'Nothing. The copy has no findings under these rules.')]));
+}
+
 function renderSanitizer() {
 	const s = state.sanitized;
 	$('btn-sanitized').disabled = !s;
@@ -79,6 +103,7 @@ function renderAll() {
 	renderFindings();
 	renderRules();
 	renderSanitizer();
+	renderComparison();
 }
 
 function runAudit() {
