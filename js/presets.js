@@ -58,15 +58,15 @@ function silentFailBillingSync() {
       node(2, 'Fetch Invoice', 'n8n-nodes-base.httpRequest', 4.2, 220, 0, { method: 'GET', url: '={{ "https://billing.example.com/invoices/" + $json.body.invoiceId }}', authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth' }, { onError: 'continueRegularOutput' }),
       node(3, 'List Customers', 'n8n-nodes-base.hubspot', 2, 440, 0, { resource: 'contact', operation: 'getAll', returnAll: true }),
       node(4, 'Write Ledger Row', 'n8n-nodes-base.postgres', 2.5, 660, 0, { operation: 'insert', schema: { __rl: true, mode: 'list', value: 'public' }, table: { __rl: true, mode: 'list', value: 'ledger' } }),
-      node(5, 'Issue Refund', 'n8n-nodes-base.stripe', 1, 880, 0, { resource: 'charge', operation: 'create' }),
+      node(5, 'Create Charge', 'n8n-nodes-base.stripe', 1, 880, 0, { resource: 'charge', operation: 'create' }),
       node(6, 'Loyalty Badge', 'n8n-community-demo-nodes.badge', 1, 1100, 0, {}),
     ],
     connections: {
       'Payment Event': { main: [[link('Fetch Invoice')]] },
       'Fetch Invoice': { main: [[link('List Customers')]] },
       'List Customers': { main: [[link('Write Ledger Row')]] },
-      'Write Ledger Row': { main: [[link('Issue Refund')]] },
-      'Issue Refund': { main: [[link('Loyalty Badge')]] },
+      'Write Ledger Row': { main: [[link('Create Charge')]] },
+      'Create Charge': { main: [[link('Loyalty Badge')]] },
     },
     settings: { executionOrder: 'v1' },
   };
@@ -99,8 +99,8 @@ function productionHardenedIntake() {
 
 export const PRESETS = Object.freeze([
   { id: 'leaky', label: 'Leaky Agency Lead-Router', blurb: 'An invented agency workflow that breaks every rule: an open webhook, a leaked key, runtime code evaluation, a plain-http CRM call, a loop with no exit and more.', build: leakyAgencyLeadRouter },
-  { id: 'billing', label: 'Silent-Fail Billing Sync', blurb: 'An invented billing sync whose problems are quiet ones: no error workflow, no timeouts or retries, swallowed errors, a refund that can be written twice.', build: silentFailBillingSync },
-  { id: 'hardened', label: 'Production-Hardened Intake', blurb: 'A small intake flow that passes all 14 rules: authenticated webhook, validation, deduplication, retries, timeouts, an error workflow and no secrets.', build: productionHardenedIntake },
+  { id: 'billing', label: 'Silent-Fail Billing Sync', blurb: 'A failed run could go unnoticed. A repeated event could charge the customer twice. The same event could add two ledger rows.', build: silentFailBillingSync },
+  { id: 'hardened', label: 'Production-Hardened Intake', blurb: 'This example passes all 14 checks. Choose your own error workflow before using it.', build: productionHardenedIntake },
 ]);
 
 export const DEFAULT_PRESET = 'leaky';
