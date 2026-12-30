@@ -9,9 +9,12 @@ Checks an exported n8n workflow before it goes live: leaked keys, open webhooks,
 1. In n8n, select all nodes and copy them, or download the workflow as a `.json` file.
 2. Paste it into the page or drop the file there (up to 2 MB). Three examples are ready if you only want to look.
 3. Read the findings. Each one names the node and says how to fix it.
-4. Download what you need: a sanitized copy of the workflow, a report in Markdown, the findings as JSON.
+4. See what the sanitized copy settles by itself and what still needs your decision, side by side.
+5. Download what you need: the sanitized copy, a client report in Markdown with both lists, the findings as JSON.
 
-In the sanitized copy every detected secret is replaced by `={{ $env.NAME }}`. Change a key that has already been shared; taking it out of the file does not make it secret again.
+FlowGuard counts a finding as settled only if it recorded a matching change on that step and the copy passes that check. A Python placeholder or a variable inside a quoted JavaScript string still needs your attention. New findings say “First seen in the copy”.
+
+A private value can still appear in a field or variable name in the copy. Check the report and the copy for private information before sharing them. Replace exposed values at the source.
 
 ## What it checks
 
