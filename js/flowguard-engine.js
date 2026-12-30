@@ -677,7 +677,8 @@ function reachedFrom(graph, starts, closed) {
 	}
 	return seen;
 }
-const TWICE = 'The same event or mail can arrive twice and then be written twice.';
+// Each sentence says what the connections and settings show, never what a step in between does.
+const TWICE = 'If the same event or mail arrives twice, it could be written twice.';
 function ruleIdempotency(wf, out, graph) {
 	const starts = graph.nodes.filter((n) => isActive(n) && graph.byName.has(nameOf(n)) && isTriggerType(typeOf(n)) && !NON_EXTERNAL_TRIGGERS.has(typeOf(n))).map(nameOf);
 	if (!starts.length) return;
@@ -695,15 +696,15 @@ function ruleIdempotency(wf, out, graph) {
 		const weak = before.find((a) => isActive(a) && looksBack(a) && !stopsRepeats(a));
 		const oneRun = before.find((a) => isActive(a) && typeOf(a) === T('removeDuplicates') && !looksBack(a) && params(a).operation !== 'clearDeduplicationHistory');
 		const hint = [n, ...before].find((a) => typeOf(a) !== T('removeDuplicates') && (REPEAT_HINT.test(nameOf(a)) || REPEAT_HINT.test(JSON.stringify(params(a)))));
-		let message = `An inbound event leads to this write, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${TWICE}`;
-		if (leak && !around.has(nameOf(n))) message = (show) => by > 1 ? `Errors of "${show(nameOf(leak))}" go on to this write. Connect it to Kept and handle errors separately.` : `"${show(nameOf(leak))}" sends repeats on to this write through Discarded. Use Kept instead.`;
-		else if (leak) message = (show) => `"${show(nameOf(leak))}" sends ${by > 1 ? 'errors' : 'repeats'} on to this write, and an event can also reach it on a path around that step. Use Kept, and check the other path too.`;
-		else if (guards.length) message = (show) => `An event can reach this write on a path that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${TWICE}`;
+		let message = `An inbound event can reach this write, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${TWICE}`;
+		if (leak && !around.has(nameOf(n))) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far. Only Kept is free of repeats.`;
+		else if (leak) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}", and also on a path around that step. Check whether a repeat can get this far on either of them.`;
+		else if (guards.length) message = (show) => `There is a path to this write that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${TWICE}`;
 		else if (weak) message = isEmptyValue(comparedValue(params(weak)))
 			? (show) => `"${show(nameOf(weak))}" has no value to compare, so it does not recognise a repeat. ${TWICE}`
 			: isFixedText(comparedValue(params(weak))) ? (show) => `"${show(nameOf(weak))}" compares the same text for every event. Compare the event or message ID, as an expression.`
 			: (show) => `"${show(nameOf(weak))}" looks at previous runs. Check that the value it compares stays the same when the same event arrives again and differs for each new event.`;
-		else if (oneRun) message = (show) => `"${show(nameOf(oneRun))}" only compares the items of one run. The same event or mail arriving again starts a new run and can then be written twice.`;
+		else if (oneRun) message = (show) => `"${show(nameOf(oneRun))}" compares only the items of one run. The same event or mail arriving again starts a new run, and this step does not look back at the old one.`;
 		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this write again?`;
 		if (mayOnlyRead(n)) { const say = message; message = (show) => `If this step changes data: ${typeof say === 'function' ? say(show) : say}`; }
 		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', message, 'On every path to this write, add Remove Duplicates with the operation "Remove Items Processed in Previous Executions". Compare the event or message ID, so that the same event always gives the same value. For a web request you can send that ID as an Idempotency-Key header instead, if the service supports it.'));
