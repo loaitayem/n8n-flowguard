@@ -697,7 +697,7 @@ function ruleIdempotency(wf, out, graph) {
 		const oneRun = before.find((a) => isActive(a) && typeOf(a) === T('removeDuplicates') && !looksBack(a) && params(a).operation !== 'clearDeduplicationHistory');
 		const hint = [n, ...before].find((a) => typeOf(a) !== T('removeDuplicates') && (REPEAT_HINT.test(nameOf(a)) || REPEAT_HINT.test(JSON.stringify(params(a)))));
 		let message = `An inbound event can reach this write, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${TWICE}`;
-		if (leak && !around.has(nameOf(n))) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far. Only Kept is free of repeats.`;
+		if (leak && !around.has(nameOf(n))) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far.`;
 		else if (leak) message = (show) => `This write is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}", and also on a path around that step. Check whether a repeat can get this far on either of them.`;
 		else if (guards.length) message = (show) => `There is a path to this write that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${TWICE}`;
 		else if (weak) message = isEmptyValue(comparedValue(params(weak)))
