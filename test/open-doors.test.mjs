@@ -1,0 +1,12 @@
+// node --test test/ : who may start a workflow from outside (FG-002)
+import test from 'node:test'; import assert from 'node:assert/strict'; import { audit, RULES } from '../js/flowguard-engine.js'; import { PRESETS } from '../js/presets.js'
+const flow = (type, parameters, more = {}) => ({ name: 'x', nodes: [{ id: '1', name: 'Start', type, typeVersion: 2, position: [0, 0], parameters, ...more }, { id: '2', name: 'Next', type: 'n8n-nodes-base.set', typeVersion: 3.4, position: [200, 0], parameters: {} }], connections: { Start: { main: [[{ node: 'Next', type: 'main', index: 0 }]] } }, settings: {} })
+const doors = w => audit(w).findings.filter(f => f.rule === 'FG-002'), FORM = 'n8n-nodes-base.formTrigger', CHAT = '@n8n/n8n-nodes-langchain.chatTrigger', HOOK = 'n8n-nodes-base.webhook'
+test('a form without authentication is a warning, also when nothing is set', () => { for (const p of [{}, { authentication: 'none' }]) { const d = doors(flow(FORM, p)); assert.equal(d.length, 1); assert.equal(d[0].severity, 'warning'); assert.doesNotMatch(d[0].message, /upload/) } })
+test('a form that takes files says so', () => assert.match(doors(flow(FORM, { formFields: { values: [{ fieldLabel: 'List', fieldType: 'file' }] } }))[0].message, /upload files/))
+test('a form behind a sign-in is no finding', () => { for (const a of ['basicAuth', 'n8nUserAuth']) assert.equal(doors(flow(FORM, { authentication: a })).length, 0) })
+test('a chat counts only when it is public', () => { assert.equal(doors(flow(CHAT, {})).length, 0); assert.equal(doors(flow(CHAT, { public: true, authentication: 'basicAuth' })).length, 0); const d = doors(flow(CHAT, { public: true })); assert.equal(d.length, 1); assert.equal(d[0].severity, 'warning') })
+test('an open webhook stays an error', () => { assert.equal(doors(flow(HOOK, { authentication: 'none' }))[0].severity, 'error'); assert.equal(doors(flow(HOOK, { authentication: 'headerAuth' })).length, 0) })
+test('a switched-off start is no finding', () => { for (const [t, p] of [[FORM, {}], [CHAT, { public: true }], [HOOK, {}]]) assert.equal(doors(flow(t, p, { disabled: true })).length, 0) })
+test('odd form fields do not stop the check', () => { for (const v of [null, 'x', { values: null }, { values: [null, 'a'] }]) assert.equal(doors(flow(FORM, { formFields: v })).length, 1) })
+test('fourteen rules, and the examples of the page still load', () => { assert.equal(RULES.length, 14); assert.ok(Object.values(PRESETS).length >= 3) })

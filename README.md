@@ -21,7 +21,7 @@ A private value can still appear in a field or variable name in the copy. Check 
 | Rule | Finding | Level |
 |---|---|---|
 | FG-001 | Hardcoded secrets, tokens and keys | error |
-| FG-002 | Public webhook without authentication | error |
+| FG-002 | Webhook (error), form or public chat (warning) without authentication | error or warning |
 | FG-003 | No error workflow configured | error |
 | FG-004 | HTTP Request without an explicit timeout | warning |
 | FG-005 | HTTP or external write node without retries | warning |
