@@ -99,7 +99,7 @@ function renderSanitizer() {
 	if (names.some(c => c.node === null)) messages.push('FlowGuard hid a value in the workflow name.');
 	const steps = names.filter(c => c.node !== null).length;
 	if (steps) messages.push(`FlowGuard hid values in ${plural(steps, 'step name', 'step names')}.`);
-	messages.push(settings.length ? `FlowGuard ${settings.length > 1 ? `${settings.slice(0, -1).join(', ')} and ${settings.at(-1)}` : settings[0]}.` : 'No settings changed.');
+	messages.push(settings.length ? `FlowGuard ${settings.length > 1 ? `${settings.slice(0, -1).join(', ')} and ${settings[settings.length - 1]}` : settings[0]}.` : 'No settings changed.');
 	$('sanitize-summary').textContent = messages.join(' ');
 	$('env-list').replaceChildren(...s.envVars.map((name) => el('li', 'env', name)));
 }

@@ -684,7 +684,7 @@ function scrubNames(wf, changes) {
 		for (let k = 2; used.has(next); k += 1) next = `${stem}_${k}`;
 		used.add(next); pairs.push([old, next]);
 		changes.push({ rule: 'FG-001', node: node ? next : null, path: 'name', action: 'renamed to remove a secret; connections follow' });
-		located(changes.at(-1), index, 0);
+		located(changes[changes.length - 1], index, 0);
 	};
 	for (const [i, n] of nodesOf(wf).entries()) if (scrub(nameOf(n)) !== nameOf(n)) rename(n.name, scrub(n.name), true, i);
 	if (typeof wf.name === 'string' && scrub(wf.name) !== wf.name) rename(wf.name, scrub(wf.name), false);
@@ -721,10 +721,11 @@ export function sanitizeWorkflow(workflow) {
 			else next = `${hit.jsonHost ? '' : '='}${str.slice(0, span.start)}{{ $env.${name} }}${str.slice(span.end)}`;
 			str = next;
 			changes.push({ rule: span.rule, node: hit.node, path: hit.path, action: 'redacted to an environment variable', env: name });
-			const edit = located(changes.at(-1), hit.index, hit.spans.indexOf(span));
+			const edit = located(changes[changes.length - 1], hit.index, hit.spans.indexOf(span));
 			if (hit.inCode) {
 				// Settled only where the reference took the place of a value right behind its quote; anywhere else it may still stand inside a text.
 				const at = next.indexOf('$env.' + name, span.start - 1);
+				locations.get(edit).kept = value === `REDACTED_SET_${name}`;
 				locations.get(edit).placeholder = hit.python || !/["'`]/.test(before[span.start - 1] || '') || scanCode(next, false).strings.some(([a,b]) => a <= at && at < b);
 			}
 		}
@@ -769,14 +770,14 @@ export function sanitizeWorkflow(workflow) {
 		if (!(Number(n.parameters.options.timeout) > 0 || isExprValue(n.parameters.options.timeout))) {
 			n.parameters.options.timeout = 30000;
 			changes.push({ rule: 'FG-004', node: nameOf(n), path: 'parameters.options.timeout', action: 'set timeout to 30000 ms' });
-			located(changes.at(-1), index);
+			located(changes[changes.length - 1], index);
 		}
 		if (['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'].includes(httpMethod(n)) && n.retryOnFail === undefined) {
 			n.retryOnFail = true;
 			if (n.maxTries === undefined) n.maxTries = 3;
 			if (n.waitBetweenTries === undefined) n.waitBetweenTries = 2000;
 			changes.push({ rule: 'FG-005', node: nameOf(n), path: 'retryOnFail', action: 'enabled 3 retries (safe methods only)' });
-			located(changes.at(-1), index);
+			located(changes[changes.length - 1], index);
 		}
 	}
 	if (!isObj(wf.settings)) wf.settings = {};
@@ -819,11 +820,11 @@ function outputGuard(workflow, sanitized) {
 		return label;
 	});
 	const row = entry => {
-		const { index, render, placeholder } = locations.get(entry) || {};
+		const { index, render, placeholder, kept } = locations.get(entry) || {};
 		const safe = { ...entry, node: labels[index] ?? show(entry.node), path: show(entry.path) };
 		if (render) safe.message = render((text, i) => labels[i] ?? show(text));
 		if (entry.env) safe.env = show(entry.env);
-		if (placeholder) safe.action = 'Inserted a placeholder.';
+		if (placeholder) safe.action = kept ? 'Left the placeholder that was already there.' : 'Inserted a placeholder.';
 		if (entry.path === 'name' && entry.action && !entry.env) safe.action = 'Changed the name.';
 		if (entry.rule === 'FG-005' && entry.fix) safe.fix = 'Check the attempt limit and prevent duplicate writes before enabling retries.';
 		if (entry.rule === 'FG-005' && entry.action) {
