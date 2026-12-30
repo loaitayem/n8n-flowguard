@@ -1,5 +1,5 @@
 
-export const VERSION = '1.1.1';
+export const VERSION = '1.1.2';
 export const MAX_INPUT_CHARS = 2000000;
 export const RULES = Object.freeze([
 	{ id: 'FG-001', title: 'Hardcoded secrets, tokens and keys', severity: 'error' },
@@ -14,7 +14,7 @@ export const RULES = Object.freeze([
 	{ id: 'FG-010', title: 'Loop without an exit guard', severity: 'error' },
 	{ id: 'FG-011', title: 'Duplicate names or missing typeVersion (breaks import)', severity: 'error' },
 	{ id: 'FG-012', title: 'Deprecated or community node', severity: 'warning' },
-	{ id: 'FG-013', title: 'External write without idempotency or deduplication', severity: 'warning' },
+	{ id: 'FG-013', title: 'Possible repeat without idempotency or deduplication', severity: 'warning' },
 	{ id: 'FG-014', title: 'Unbounded batch or missing executionTimeout', severity: 'warning' },
 ]);
 const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
@@ -62,13 +62,14 @@ const NOTIFY_BASES = ['slack', 'emailSend', 'gmail', 'telegram', 'discord', 'twi
 const WRITE_TYPES = new Set(EXTERNAL_WRITE_BASES.map(T));
 const NOTIFY_TYPES = new Set(NOTIFY_BASES.map(T));
 function httpMethod(node) {
-	const m = params(node).method;
+	const p = params(node), m = typeof node.typeVersion === 'number' && node.typeVersion < 3 ? p.requestMethod ?? p.method : p.method; // the older steps call it requestMethod
 	return typeof m === 'string' && m ? m.replace(/^=/, '').trim().toUpperCase() : 'GET';
 }
 const isHttp = (n) => typeOf(n) === T('httpRequest');
 const READ_OPERATION = /^(?:get|getAll|getMany|getBy|search|list|select|read|find|lookup)/i;
+const CHANGES = /^findOneAnd(?:Update|Replace|Delete)$/; // MongoDB
 function isWriteNode(n) {
-	if (WRITE_TYPES.has(typeOf(n))) return !(typeof params(n).operation === 'string' && READ_OPERATION.test(params(n).operation));
+	if (WRITE_TYPES.has(typeOf(n))) return !(typeof params(n).operation === 'string' && READ_OPERATION.test(params(n).operation) && !CHANGES.test(params(n).operation));
 	if (isHttp(n)) return !['GET', 'HEAD', 'OPTIONS'].includes(httpMethod(n));
 	return false;
 }
@@ -368,11 +369,12 @@ function ruleErrorWorkflow(wf, out) {
 		out.push(finding('FG-003', 'error', null, 'settings.errorWorkflow', 'No error workflow is set, so a failed production run can stay silent.', 'Create a workflow that starts with an Error Trigger and choose it under Settings > Error workflow.'));
 	}
 }
+const hasTimeout = (v) => (typeof v === 'number' || typeof v === 'string') && (Number(v) > 0 || isExprValue(v));
 function ruleHttpTimeout(wf, out) {
 	nodesOf(wf).forEach((n, i) => {
 		if (!isHttp(n) || !isActive(n)) return;
 		const opts = isObj(params(n).options) ? params(n).options : {};
-		if (!(Number(opts.timeout) > 0 || isExprValue(opts.timeout))) {
+		if (!hasTimeout(opts.timeout)) {
 			out.push(finding('FG-004', 'warning', nodeLabel(n, i), 'parameters.options.timeout', 'No explicit timeout: a hung server can hold this execution open.', 'Add Options > Timeout (for example 30000 ms).'));
 		}
 	});
@@ -592,20 +594,122 @@ function ruleNodeKinds(wf, out) {
 		}
 	});
 }
-const DEDUPE_HINT = /idempoten|dedup|de-dup|duplicate|already[ _-]?(?:processed|seen|exists|handled)|seen[ _-]?before|processed[ _-]?(?:ids?|events?)/i;
-function isDedupeNode(n) {
-	if (typeOf(n) === T('removeDuplicates')) return true;
-	return DEDUPE_HINT.test(nameOf(n)) || DEDUPE_HINT.test(JSON.stringify(params(n)));
+// FG-013 asks whether the file SHOWS that a repeat is stopped. A name, a note or a comment is no proof:
+// it only changes the wording, so that somebody looks at that step.
+const REPEAT_HINT = /idempoten|dedup|de-dup|duplicate|already[ _-]?(?:processed|seen|exists|handled)|seen[ _-]?before|processed[ _-]?(?:ids?|events?)/i;
+const REPEAT_KEY = /^idempotency-key$/i;
+// Is this value visibly read from the event? Only then does the same event give the same value again. Each {{ }}
+// has to be one plain path into the data, such as $json.body.id or $('Webhook').item.json["id"]. Everything else,
+// also when it is right, is left for somebody to check.
+const TEXT = String.raw`(?:"[^"\\\r\n]*"|'[^'\\\r\n]*')`, STEP = String.raw`(?:\??\.[\p{L}_][\p{L}\p{N}_$]*|\[(?:${TEXT}|\d+)\])`;
+const EVENT_PATH = new RegExp(String.raw`^ *(?:\$json|\$input\.(?:item|first\(\)|last\(\))\.json|\$\(${TEXT}\)\.(?:item|first\(\)|last\(\))\.json|\$node\[${TEXT}\]\.json)${STEP}+(?:\.toString\(\))? *$`, 'u');
+// A name such as attempt or sentAt says that the value is new in each delivery.
+const NEW_EACH_TIME = /(?:attempt|retry|retries|nonce|timestamp|sent_?(?:at|on)|delivered_?(?:at|on)|received_?(?:at|on)|delivery_?(?:id|time)|request_?id|execution_?id|run_?id|^now)["'\]]*(?:\.toString\(\))? *$/i;
+const lastName = (path) => path.slice(Math.max(path.lastIndexOf('.', path.replace(/\.toString\(\) *$/, '').length - 1), path.lastIndexOf('[')) + 1).replace(/^["']/, '');
+function isEventValue(value) {
+	if (typeof value !== 'string' || value[0] !== '=') return false;
+	let rest = value, found = false;
+	for (;;) {
+		const from = rest.indexOf('{{'), to = rest.indexOf('}}');
+		if (from < 0 && to < 0) return found;
+		if (from < 0 || to < from || !EVENT_PATH.test(rest.slice(from + 2, to)) || NEW_EACH_TIME.test(lastName(rest.slice(from + 2, to)))) return false;
+		found = true; rest = rest.slice(to + 2);
+	}
 }
+const isEmptyValue = (value) => value === undefined || value === null || (typeof value === 'string' && value.replace(/^=/, '').trim() === '');
+const isFixedText = (value) => typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && (value[0] !== '=' || !value.includes('{{')));
+function comparedValue(p) {
+	if (p.logic === 'removeItemsUpToStoredIncrementalKey') return p.incrementalDedupeValue;
+	if (p.logic === 'removeItemsUpToStoredDate') return p.dateDedupeValue;
+	return p.logic === undefined || p.logic === 'removeItemsWithAlreadySeenKeyValues' ? p.dedupeValue : null;
+}
+// Only "previous executions" looks back. n8n's own default compares the items of one run with each other.
+const looksBack = (n) => typeOf(n) === T('removeDuplicates') && params(n).operation === 'removeItemsSeenInPreviousExecutions';
+const stopsRepeats = (n) => isObj(n) && isActive(n) && looksBack(n) && isEventValue(comparedValue(params(n)));
+// n8n names the same step "...Tool" when an agent uses it.
+const asStep = (n) => (/^n8n-nodes-base\..+Tool$/.test(typeOf(n)) ? { ...n, type: typeOf(n).slice(0, -4) } : n);
+// Known reads: a few operations, and one complete SELECT of plain names, spelled out below. SQL Server takes a second
+// statement without a semicolon, so each word has to fit in. A query that is neither that nor an open change may do
+// either, and the finding says so.
+const NAME = String.raw`[a-z_]\w*(?:\.[a-z_]\w*)*`, VALUE = String.raw`(?:${NAME}|\d+|'[\w .-]*')`, SORT = String.raw`(?:${NAME}|\d+)(?:\s+(?:asc|desc))?`, TEST = String.raw`${NAME}\s*(?:=|<>|<=|>=|<|>)\s*${VALUE}`, COLUMN = String.raw`(?:(?:${NAME}\.)?\*|${VALUE}(?:\s+as\s+${NAME})?)`;
+const READ_ONLY = /^(?:download|info|keys|llen)$/, PLAIN_SELECT = new RegExp(String.raw`^=?\s*select\s+(?:distinct\s+)?${COLUMN}(?:\s*,\s*${COLUMN})*(?:\s+from\s+${NAME}(?:\s+(?:as\s+)?${NAME})?(?:\s+where\s+${TEST}(?:\s+(?:and|or)\s+${TEST})*)?(?:\s+order\s+by\s+${SORT}(?:\s*,\s*${SORT})*)?(?:\s+limit\s+\d+)?)?\s*;?\s*$`, 'i');
+const HIDDEN_CHANGE = /\b(?:into|nextval|next|for|insert|update|delete|merge|replace|truncate|drop|alter|create|exec|execute|call|do|set|grant|revoke|begin|commit|rollback|kill|shutdown|backup|restore|dbcc|waitfor|output)\b/i;
+const OPEN_CHANGE = /^=?\s*(?:insert|update|delete|merge|replace|truncate|drop|alter|create)\b/i;
+const rawQuery = (n) => params(n).operation === 'executeQuery';
+const onlyReads = (n) => (rawQuery(n) ? typeof params(n).query === 'string' && params(n).query.length < 4000 && PLAIN_SELECT.test(params(n).query) && !HIDDEN_CHANGE.test(params(n).query.replace(/'[^']*'/g, '0')) : typeof params(n).operation === 'string' && READ_ONLY.test(params(n).operation));
+const OPEN_WRITE = /^(?:create|insert|update|upsert|append|add|delete|remove|clear|set|push|incr|publish|upload|copy|move|rename|replace|put|send|reply|post|share|charge|refund|pay|void|cancel|close|merge|convert|enable|disable|findOneAnd)|OrUpdate$/i;
+const mayOnlyRead = (n) => (rawQuery(n) ? !(typeof params(n).query === 'string' && OPEN_CHANGE.test(params(n).query)) : isHttp(asStep(n)) ? !/^(?:POST|PUT|PATCH|DELETE)$/.test(httpMethod(asStep(n))) : !(typeof params(n).operation === 'string' && OPEN_WRITE.test(params(n).operation)));
+const writesOutside = (n) => isWriteNode(asStep(n)) && !onlyReads(n);
+// The headers of a JSON setting: a text in expression mode whose top level names them.
+function jsonHeaders(text) {
+	if (typeof text !== 'string' || text[0] !== '=' || /\u0001|\\u0001/.test(text)) return [];
+	const parts = [], marked = text.slice(1).replace(/\{\{[\s\S]*?\}\}/g, (m) => `\\u0001${parts.push(m) - 1}\\u0001`);
+	for (const s of [marked, marked.replace(/([:,[]\s*)((?:\\u0001)\d+(?:\\u0001))(?=\s*[,}\]])/g, '$1"$2"')]) {
+		try {
+			const v = JSON.parse(s);
+			return isObj(v) ? Object.entries(v).map(([k, x]) => [k, typeof x === 'string' && !/\{\{|\}\}/.test(x) ? '=' + x.replace(/\u0001(\d+)\u0001/g, (_, d) => parts[d]) : null]) : [];
+		} catch { /* the second try puts quotes around bare expressions */ }
+	}
+	return [];
+}
+// Only a header that this request really sends counts. A field in the body helps with some services and is
+// ignored by others, so it is named for a look.
+function sendsRepeatKey(node) {
+	const n = asStep(node);
+	if (!isHttp(n)) return false;
+	const p = params(n), rows = (list) => (Array.isArray(list) ? list.filter(isObj).map((r) => [r.name, r.value]) : []), older = typeof n.typeVersion === 'number' && n.typeVersion < 3;
+	const headers = older ? (p.jsonParameters === true ? jsonHeaders(p.headerParametersJson) : rows(p.headerParametersUi?.parameter))
+		: p.sendHeaders !== true ? [] : p.specifyHeaders === 'json' ? jsonHeaders(p.jsonHeaders) : p.specifyHeaders === undefined || p.specifyHeaders === 'keypair' ? rows(p.headerParameters?.parameters) : [];
+	// A computed name could turn out to be the same header and replace the value.
+	if (headers.some(([name]) => typeof name !== 'string' || name[0] === '=' || /\{\{|\u0001/.test(name))) return false;
+	const keys = headers.filter(([name]) => REPEAT_KEY.test(name));
+	return keys.length > 0 && keys.every(([, value]) => isEventValue(value));
+}
+// Every step that an inbound event can reach. A guard closes its first output ("Kept") when closed is 'kept',
+// and all of them when it is 'all'. Tools and models hang on the step that uses them.
+function reachedFrom(graph, starts, closed) {
+	const seen = new Set(starts), stack = [...starts], users = [...graph.aux];
+	const add = (name) => { if (!seen.has(name)) { seen.add(name); stack.push(name); } };
+	while (stack.length) {
+		const name = stack.pop(), guard = closed && stopsRepeats(graph.byName.get(name));
+		for (const [slot, set] of graph.mainOut.get(name) || []) if (!guard || (closed === 'kept' && slot !== 0)) set.forEach(add);
+		for (const [tool, by] of users) if (by.includes(name)) add(tool);
+	}
+	return seen;
+}
+// Each sentence says what the connections and settings show, never what a step in between does.
+// A web request may only read, whatever its method: it is called a request, and what repeats is the sending.
+const TWICE = 'If the same event or mail arrives twice, it could be written twice.';
 function ruleIdempotency(wf, out, graph) {
-	const externalTrigger = graph.nodes.some((n) => isActive(n) && isTriggerType(typeOf(n)) && !NON_EXTERNAL_TRIGGERS.has(typeOf(n)));
-	if (!externalTrigger) return;
+	const starts = graph.nodes.filter((n) => isActive(n) && graph.byName.has(nameOf(n)) && isTriggerType(typeOf(n)) && !NON_EXTERNAL_TRIGGERS.has(typeOf(n))).map(nameOf);
+	if (!starts.length) return;
+	const open = reachedFrom(graph, starts, 'kept'), around = reachedFrom(graph, starts, 'all');
 	graph.nodes.forEach((n, i) => {
-		if (!isActive(n) || !isWriteNode(n)) return;
-		if (/idempotency[-_ ]?key/i.test(JSON.stringify(params(n)))) return;
-		const before = ancestorsOf(graph, nameOf(n));
-		for (const a of before) { const an = graph.byName.get(a); if (an && isDedupeNode(an)) return; }
-		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', 'Triggered by an inbound event but writes to an external system with no deduplication step before it. The same event or mail can arrive twice and then be written twice.', 'Add a dedupe check on the event or message ID before this write (Remove Duplicates, a lookup, or an Idempotency-Key header).'));
+		if (!isActive(n) || !writesOutside(n) || !open.has(nameOf(n)) || sendsRepeatKey(n)) return;
+		// The steps before it; for a tool these are the agent that uses it and the steps before that agent.
+		const users = new Set(), from = [nameOf(n)];
+		for (const name of from) for (const by of graph.aux.get(name) || []) if (!users.has(by)) { users.add(by); from.push(by); }
+		const before = [...new Set([...users, ...from.flatMap((name) => [...ancestorsOf(graph, name)])])].map((a) => graph.byName.get(a)).filter((a) => isObj(a) && a !== n);
+		const guards = before.filter(stopsRepeats);
+		// The guard whose own repeats run on to this write, and by which output: 1 is Discarded, errors come after it.
+		let leak = null, by = 0;
+		for (const g of guards) if (!leak && open.has(nameOf(g))) for (const [slot, set] of graph.mainOut.get(nameOf(g)) || []) if (!leak && slot > 0 && reachedFrom(graph, set, 'kept').has(nameOf(n))) { leak = g; by = slot; }
+		const weak = before.find((a) => isActive(a) && looksBack(a) && !stopsRepeats(a));
+		const oneRun = before.find((a) => isActive(a) && typeOf(a) === T('removeDuplicates') && !looksBack(a) && params(a).operation !== 'clearDeduplicationHistory');
+		const hint = [n, ...before].find((a) => typeOf(a) !== T('removeDuplicates') && (REPEAT_HINT.test(nameOf(a)) || REPEAT_HINT.test(JSON.stringify(params(a)))));
+		const it = isHttp(asStep(n)) ? 'request' : 'write', again = it === 'request' ? 'If the same event or mail arrives twice, this request could be sent twice.' : TWICE;
+		let message = `An inbound event can reach this ${it}, and this file shows no Remove Duplicates step or Idempotency-Key that stops a repeat. ${again}`;
+		if (leak && !around.has(nameOf(n))) message = (show) => `This ${it} is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}". ${by > 1 ? 'An event that this step could not check comes out there.' : 'Repeats come out there.'} Check whether one can get this far.`;
+		else if (leak) message = (show) => `This ${it} is connected behind the ${by > 1 ? 'error' : 'Discarded'} output of "${show(nameOf(leak))}", and also on a path around that step. Check whether a repeat can get this far on either of them.`;
+		else if (guards.length) message = (show) => `There is a path to this ${it} that skips the check in "${show(nameOf(guards[0]))}". Put such a step on every path and go on from its Kept output. ${again}`;
+		else if (weak) message = isEmptyValue(comparedValue(params(weak)))
+			? (show) => `"${show(nameOf(weak))}" has no value to compare, so it does not recognise a repeat. ${again}`
+			: isFixedText(comparedValue(params(weak))) ? (show) => `"${show(nameOf(weak))}" compares the same text for every event. Compare the event or message ID, as an expression.`
+			: (show) => `"${show(nameOf(weak))}" looks at previous runs. Check that the value it compares stays the same when the same event arrives again and differs for each new event.`;
+		else if (oneRun) message = (show) => `"${show(nameOf(oneRun))}" compares only the items of one run. The same event or mail arriving again starts a new run, and this step does not look back at the old one.`;
+		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this ${it} again?`;
+		if (mayOnlyRead(n)) { const say = message; message = (show) => `If this step changes data: ${typeof say === 'function' ? say(show) : say}`; }
+		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', message, `On every path to this ${it}, add Remove Duplicates with the operation "Remove Items Processed in Previous Executions". Compare the event or message ID, so that the same event always gives the same value. For a web request you can send that ID as an Idempotency-Key header instead, if the service supports it.`));
 	});
 }
 function ruleBatches(wf, out, graph) {
@@ -792,7 +896,7 @@ export function sanitizeWorkflow(workflow) {
 		if (!isHttp(n) || !isActive(n)) continue;
 		if (!isObj(n.parameters)) n.parameters = {};
 		if (!isObj(n.parameters.options)) n.parameters.options = {};
-		if (!(Number(n.parameters.options.timeout) > 0 || isExprValue(n.parameters.options.timeout))) {
+		if (!hasTimeout(n.parameters.options.timeout)) {
 			n.parameters.options.timeout = 30000;
 			changes.push({ rule: 'FG-004', node: nameOf(n), path: 'parameters.options.timeout', action: 'set timeout to 30000 ms' });
 			located(changes[changes.length - 1], index);
@@ -920,7 +1024,7 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 				continue;
 			} else {
 				item.message = f.rule === 'FG-013'
-					? 'FlowGuard no longer detects this issue. Check that the step prevents duplicate writes.'
+					? 'FlowGuard no longer detects this issue. Check that the step stops a repeated event.'
 					: 'FlowGuard no longer detects this issue. Check the original finding before running the copy.';
 			}
 			item.review = true;
@@ -930,7 +1034,7 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 	const rules = result.rules.map(r => ({ id: r.id, before: r.count, after: open.filter(f => f.rule === r.id).length }));
 	let summary = '';
 	if (fixed.length === 1 && result.findings.length === 1 && open.length === 1 && open[0].firstSeen && open[0].rule === 'FG-013') {
-		summary = `The copy resolved the original finding. One new warning appeared on ${open[0].node}. Check for duplicate writes.`;
+		summary = `The copy resolved the original finding. One new warning appeared on ${open[0].node}. Check what a repeated event does there.`;
 	}
 	return { fixed, open, rules, summary };
 }
