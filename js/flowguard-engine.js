@@ -1,9 +1,9 @@
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 export const MAX_INPUT_CHARS = 2000000;
 export const RULES = Object.freeze([
 	{ id: 'FG-001', title: 'Hardcoded secrets, tokens and keys', severity: 'error' },
-	{ id: 'FG-002', title: 'Public webhook without authentication', severity: 'error' },
+	{ id: 'FG-002', title: 'Webhook, form or public chat without authentication', severity: 'error' },
 	{ id: 'FG-003', title: 'No error workflow configured', severity: 'error' },
 	{ id: 'FG-004', title: 'HTTP Request without an explicit timeout', severity: 'warning' },
 	{ id: 'FG-005', title: 'HTTP or external write node without retries', severity: 'warning' },
@@ -19,6 +19,7 @@ export const RULES = Object.freeze([
 ]);
 const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
 const T = (name) => `n8n-nodes-base.${name}`;
+const CHAT_TRIGGER = '@n8n/n8n-nodes-langchain.chatTrigger';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export function parseWorkflowText(text) {
@@ -53,7 +54,7 @@ function located(row, index, occurrence, render) {
 }
 const CODE_TYPES = new Set([T('code'), T('function'), T('functionItem')]);
 const CODE_KEYS = new Set(['jsCode', 'functionCode', 'pythonCode']);
-const TRIGGER_TYPES = new Set([T('webhook'), T('cron'), T('start'), T('interval'), T('formTrigger')]);
+const TRIGGER_TYPES = new Set([T('webhook'), T('cron'), T('start'), T('interval'), T('formTrigger'), T('emailReadImap')]);
 const isTriggerType = (type) => TRIGGER_TYPES.has(type) || /Trigger$/.test(type);
 const NON_EXTERNAL_TRIGGERS = new Set([T('manualTrigger'), T('scheduleTrigger'), T('errorTrigger'), T('executeWorkflowTrigger'), T('cron'), T('interval'), T('start')]);
 const EXTERNAL_WRITE_BASES = ['stripe', 'hubspot', 'salesforce', 'pipedrive', 'zohoCrm', 'postgres', 'mySql', 'microsoftSql', 'mongoDb', 'airtable', 'notion', 'googleSheets', 'supabase', 'shopify', 'wooCommerce', 'quickBooks', 'xero', 'redis', 'awsS3', 's3', 'googleDrive', 'dropbox', 'ftp', 'sftp', 'zendesk', 'freshdesk', 'jira', 'github', 'gitlab', 'asana', 'trello', 'clickUp', 'linear', 'copper', 'activeCampaign', 'mailchimp'];
@@ -71,6 +72,19 @@ function isWriteNode(n) {
 	if (isHttp(n)) return !['GET', 'HEAD', 'OPTIONS'].includes(httpMethod(n));
 	return false;
 }
+// n8n leaves out settings that keep their default. For most of these steps the default sends a message;
+// Microsoft Teams and Discord 2 with a bot begin with a channel, SendGrid with a list.
+const MESSAGE_RESOURCE = /^(?:message|channelMessage|chatMessage|e?mail|sms|call)$/i;
+function sendsMessage(n) {
+	if (!NOTIFY_TYPES.has(typeOf(n))) return false;
+	const { operation, resource, authentication } = params(n), type = typeOf(n);
+	if (/^sendChatAction$|Draft$/.test(String(operation))) return false;
+	if (operation) return /^(?:send|reply|post|make|schedule)/i.test(String(operation)) || (/^create$/i.test(String(operation)) && /message$/i.test(String(resource)));
+	if (resource) return MESSAGE_RESOURCE.test(String(resource));
+	if (type === T('microsoftTeams') || type === T('sendGrid')) return false;
+	return !(type === T('discord') && Number(n.typeVersion) >= 2 && authentication !== 'webhook');
+}
+const MESSAGE_RETRY_FIX = 'Do not simply turn on Retry On Fail here: when the service answers late, the same message can go out twice. Let an error workflow report the failure, so that somebody can send it again.';
 function needsRetry(n) {
 	return isHttp(n) || WRITE_TYPES.has(typeOf(n)) || NOTIFY_TYPES.has(typeOf(n));
 }
@@ -329,10 +343,19 @@ function ruleSecrets(wf, out) {
 }
 function ruleWebhookAuth(wf, out) {
 	nodesOf(wf).forEach((n, i) => {
-		if (typeOf(n) !== T('webhook') || !isActive(n)) return;
+		const type = typeOf(n), form = type === T('formTrigger'), chat = type === CHAT_TRIGGER && params(n).public === true;
+		if (!(type === T('webhook') || form || chat) || !isActive(n)) return;
 		const raw = params(n).authentication;
 		const auth = typeof raw === 'string' ? raw.trim().toLowerCase() : raw;
-		if (!auth || auth === 'none') {
+		if (auth && auth !== 'none') return;
+		if (form) {
+			// n8n: a form's Authentication is "none" unless somebody sets it. Many forms are meant for the public, so this asks instead of calling it an error.
+			const fields = isObj(params(n).formFields) && Array.isArray(params(n).formFields.values) ? params(n).formFields.values : [];
+			const files = fields.some((f) => isObj(f) && f.fieldType === 'file');
+			out.push(finding('FG-002', 'warning', nodeLabel(n, i), 'parameters.authentication', `Anyone with the link can use this form${files ? ', upload files' : ''} and start runs of this workflow (no authentication).`, 'If it is not meant for the public, set Authentication on the form. If it is, tell the client in writing that it is open to everyone.'));
+		} else if (chat) {
+			out.push(finding('FG-002', 'warning', nodeLabel(n, i), 'parameters.authentication', 'This chat is public: anyone with the link can write to it, start runs and perhaps use up AI credit (no authentication).', 'If it is not meant for the public, set Authentication on the chat or switch off its public address. If it is, tell the client in writing that it is open to everyone.'));
+		} else {
 			out.push(finding('FG-002', 'error', nodeLabel(n, i), 'parameters.authentication', 'This webhook accepts requests from anyone who finds its URL (authentication is "none").', 'Set Authentication to Header Auth (or Basic/JWT) and send the shared secret from the caller.'));
 		}
 	});
@@ -359,7 +382,9 @@ function ruleRetries(wf, out) {
 		if (!needsRetry(n) || !isActive(n)) return;
 		const tries = n.maxTries === undefined ? 3 : Number(n.maxTries);
 		if (n.retryOnFail !== true || tries < 2) {
-			out.push(finding('FG-005', 'warning', nodeLabel(n, i), 'retryOnFail', 'No retry on failure: one network blip loses this call.', 'Enable Settings > Retry On Fail (3 tries, 2000 ms wait). For POST/PATCH also send an idempotency key so a retry cannot double-write.'));
+			out.push(sendsMessage(n)
+				? finding('FG-005', 'warning', nodeLabel(n, i), 'retryOnFail', 'No retry on failure: if the service does not answer, this message may be lost.', MESSAGE_RETRY_FIX)
+				: finding('FG-005', 'warning', nodeLabel(n, i), 'retryOnFail', 'No retry on failure: one network blip loses this call.', 'Enable Settings > Retry On Fail (3 tries, 2000 ms wait). For POST/PATCH also send an idempotency key so a retry cannot double-write.'));
 		}
 	});
 }
@@ -580,7 +605,7 @@ function ruleIdempotency(wf, out, graph) {
 		if (/idempotency[-_ ]?key/i.test(JSON.stringify(params(n)))) return;
 		const before = ancestorsOf(graph, nameOf(n));
 		for (const a of before) { const an = graph.byName.get(a); if (an && isDedupeNode(an)) return; }
-		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', 'Triggered by an inbound event but writes to an external system with no deduplication step before it; senders retry, so the same event can be written twice.', 'Add a dedupe check on the event id before this write (Remove Duplicates, a lookup, or an Idempotency-Key header).'));
+		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', 'Triggered by an inbound event but writes to an external system with no deduplication step before it. The same event or mail can arrive twice and then be written twice.', 'Add a dedupe check on the event or message ID before this write (Remove Duplicates, a lookup, or an Idempotency-Key header).'));
 	});
 }
 function ruleBatches(wf, out, graph) {
@@ -826,7 +851,7 @@ function outputGuard(workflow, sanitized) {
 		if (entry.env) safe.env = show(entry.env);
 		if (placeholder) safe.action = kept ? 'Left the placeholder that was already there.' : 'Inserted a placeholder.';
 		if (entry.path === 'name' && entry.action && !entry.env) safe.action = 'Changed the name.';
-		if (entry.rule === 'FG-005' && entry.fix) safe.fix = 'Check the attempt limit and prevent duplicate writes before enabling retries.';
+		if (entry.rule === 'FG-005' && entry.fix && entry.fix !== MESSAGE_RETRY_FIX) safe.fix = 'Check the attempt limit and prevent duplicate writes before enabling retries.';
 		if (entry.rule === 'FG-005' && entry.action) {
 			const n = Number(copy[index]?.maxTries);
 			safe.action = !Number.isSafeInteger(n) || n < 1 ? 'Check the attempt limit before running this step.' :
