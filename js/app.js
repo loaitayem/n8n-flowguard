@@ -1,4 +1,4 @@
-import { MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
+import { groupBy, MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
 import { PRESETS, DEFAULT_PRESET, presetJson } from './presets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,7 +70,7 @@ function renderComparison() {
 	const review = issues.length ? `Review ${issues.join(' and ')}.` : '';
 	$('comparison-summary').textContent = [c.summary, totals, review].filter(Boolean).join(' ');
 	const items = (list, words) => {
-		const groups = Map.groupBy(list, f => JSON.stringify([f.rule, f.message, words(f)]));
+		const groups = groupBy(list, f => JSON.stringify([f.rule, f.message, words(f)]));
 		return [...groups.values()].map((same) => {
 			const li = el('li');
 			li.append(el('strong', '', same.map((f) => (f.node === null ? 'Whole workflow' : f.node)).join(' · ')), el('span', 'msg', same[0].message), el('span', 'fix', words(same[0])));
@@ -92,13 +92,14 @@ function renderSanitizer() {
 		$('env-list').replaceChildren();
 		return;
 	}
-	const settings = s.changes.filter(c => ['FG-004', 'FG-005', 'FG-014'].includes(c.rule)).length;
+	const count = rule => s.changes.filter(c => c.rule === rule).length;
+	const settings = [count('FG-004') && `set a timeout in ${plural(count('FG-004'), 'step', 'steps')}`, count('FG-005') && `enabled retries in ${plural(count('FG-005'), 'step', 'steps')}`, count('FG-014') && 'set a time limit for the whole run'].filter(Boolean);
 	const names = s.changes.filter(c => c.path === 'name' && !c.env);
 	const messages = [];
 	if (names.some(c => c.node === null)) messages.push('FlowGuard hid a value in the workflow name.');
 	const steps = names.filter(c => c.node !== null).length;
 	if (steps) messages.push(`FlowGuard hid values in ${plural(steps, 'step name', 'step names')}.`);
-	messages.push(settings ? `FlowGuard changed ${plural(settings, 'setting', 'settings')}.` : 'No settings changed.');
+	messages.push(settings.length ? `FlowGuard ${settings.length > 1 ? `${settings.slice(0, -1).join(', ')} and ${settings.at(-1)}` : settings[0]}.` : 'No settings changed.');
 	$('sanitize-summary').textContent = messages.join(' ');
 	$('env-list').replaceChildren(...s.envVars.map((name) => el('li', 'env', name)));
 }

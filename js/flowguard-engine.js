@@ -247,7 +247,7 @@ function spansForString(str, ctx, auditOnly = false) {
 	const kept = [];
 	let edge = -1;
 	for (const s of spans) { if (s.start >= edge) { kept.push(s); edge = s.end; } }
-	return kept.filter((s) => { const v = str.slice(s.start, s.end); return !(auditOnly && /^REDACTED_SET_[A-Z_][A-Z0-9_]*$/.test(v)) && !isPlaceholder(s.kind === 'basic auth header' ? unBasic(v) : v); });
+	return kept.filter((s) => { const v = str.slice(s.start, s.end); return !isPlaceholder(s.kind === 'basic auth header' ? unBasic(v) : v); });
 }
 const unBasic = (t) => { try { const d = atob(t); return /^[\x20-\x7e]+$/.test(d) ? d : t; } catch { return t; } };
 function isPlaceholder(v) {
@@ -712,7 +712,7 @@ export function sanitizeWorkflow(workflow) {
 		let str = hit.owner[hit.key];
 		if (hit.jsonHost) jsonHosts.add(hit.jsonHost);
 		for (const span of [...hit.spans].sort((a, b) => b.start - a.start)) {
-			const value = str.slice(span.start, span.end);
+			const before = str, value = str.slice(span.start, span.end);
 			const name = nameFor(value, hit.node, span.hint || hit.hint);
 			const whole = span.start === 0 && span.end === str.length;
 			let next;
@@ -723,8 +723,9 @@ export function sanitizeWorkflow(workflow) {
 			changes.push({ rule: span.rule, node: hit.node, path: hit.path, action: 'redacted to an environment variable', env: name });
 			const edit = located(changes.at(-1), hit.index, hit.spans.indexOf(span));
 			if (hit.inCode) {
+				// Settled only where the reference took the place of a value right behind its quote; anywhere else it may still stand inside a text.
 				const at = next.indexOf('$env.' + name, span.start - 1);
-				locations.get(edit).placeholder = hit.python || scanCode(next, false).strings.some(([a,b]) => a <= at && at < b);
+				locations.get(edit).placeholder = hit.python || !/["'`]/.test(before[span.start - 1] || '') || scanCode(next, false).strings.some(([a,b]) => a <= at && at < b);
 			}
 		}
 		hit.owner[hit.key] = str;
@@ -804,7 +805,7 @@ function outputGuard(workflow, sanitized) {
 		return spansForString(text, { inCode: true }, true).length ? '(hidden)' : text;
 	}
 	const nodes = nodesOf(workflow), copy = nodesOf(sanitized?.workflow);
-	const names = Map.groupBy(nodes, nameOf);
+	const names = groupBy(nodes, nameOf);
 	const used = new Set(names.keys());
 	const labels = nodes.map((n, i) => {
 		const name = nameOf(n), hidden = show(name) !== name, method = httpMethod(n);
@@ -832,7 +833,12 @@ function outputGuard(workflow, sanitized) {
 		}
 		return safe;
 	};
-	return { show, row };
+	return { show, row, attempts: edit => copy[locations.get(edit)?.index]?.maxTries };
+}
+export function groupBy(list, key) {
+	const groups = new Map();
+	for (const x of list) { const k = key(x); if (groups.has(k)) groups.get(k).push(x); else groups.set(k, [x]); }
+	return groups;
 }
 // Compare raw locations before preparing any text for display.
 export function compareWithCopy(workflow, result, sanitized, guard = outputGuard(workflow, sanitized)) {
@@ -844,19 +850,22 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 		const kind = f.rule === 'FG-008' && occurrence === undefined ? f.message : '';
 		return JSON.stringify([f.rule, index ?? f.node, path, occurrence, kind]);
 	};
-	const edits = Map.groupBy(sanitized.changes, key);
-	const remaining = Map.groupBy(result.findings, key);
+	const edits = groupBy(sanitized.changes, key);
+	const remaining = groupBy(result.findings, key);
 	const fixed = [], open = [];
 	for (const f of sanitized.after.findings) {
 		const k = key(f), original = remaining.get(k)?.shift();
 		const item = row(f);
+		if (locations.get(edits.get(k)?.[0])?.placeholder) {
+			item.message = `${item.node} still contains a placeholder. Connect it to the new value before running the workflow.`;
+			item.fix = 'Update the code to read the new value.';
+		}
 		if (f.rule === 'FG-005' && edits.has(k)) {
 			item.message = row(edits.get(k)[0]).action;
 			item.fix = 'Set the attempt limit to at least 2 if it is safe to repeat the request.';
 		}
 		if (f.rule === 'FG-007') {
-			item.message = `${item.node} still uses plain HTTP. Switch to HTTPS before sending data.`;
-			item.fix = 'Use HTTPS for every external host.';
+			item.fix = `${item.node} still uses plain HTTP. Switch to HTTPS before sending data.`;
 		}
 		if (!original) {
 			item.firstSeen = true;
@@ -874,6 +883,9 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 			} else if (edit?.env && show(edit.env) !== edit.env) {
 				item.message = 'The variable name may contain private information.';
 				item.fix = 'Choose a new variable name and update its references in the copy.';
+			} else if (edit?.rule === 'FG-005' && !(Number.isSafeInteger(guard.attempts(edit)) && guard.attempts(edit) >= 2)) {
+				item.message = 'Retries are on, but the attempt limit is not a whole number of 2 or more.';
+				item.fix = 'Set Max Tries to a whole number, for example 3.';
 			} else if (edit) {
 				const change = edit.env ? `FlowGuard replaced the value with a reference to ${edit.env}.` :
 					edit.rule === 'FG-004' ? 'This request times out after 30 seconds.' :

@@ -100,7 +100,7 @@ function productionHardenedIntake() {
 export const PRESETS = Object.freeze([
   { id: 'leaky', label: 'Leaky Agency Lead-Router', blurb: 'An invented agency workflow that breaks every rule: an open webhook, a leaked key, runtime code evaluation, a plain-http CRM call, a loop with no exit and more.', build: leakyAgencyLeadRouter },
   { id: 'billing', label: 'Silent-Fail Billing Sync', blurb: 'A failed run could go unnoticed. A repeated event could charge the customer twice. The same event could add two ledger rows.', build: silentFailBillingSync },
-  { id: 'hardened', label: 'Production-Hardened Intake', blurb: 'A small intake flow that passes all 14 rules: authenticated webhook, validation, deduplication, retries, timeouts, and an error workflow.', build: productionHardenedIntake },
+  { id: 'hardened', label: 'Production-Hardened Intake', blurb: 'This example passes all 14 checks. Choose your own error workflow before using it.', build: productionHardenedIntake },
 ]);
 
 export const DEFAULT_PRESET = 'leaky';
