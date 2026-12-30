@@ -12,9 +12,9 @@ Checks an exported n8n workflow before it goes live: leaked keys, open webhooks,
 4. See what the sanitized copy settles by itself and what still needs your decision, side by side.
 5. Download what you need: the sanitized copy, a client report in Markdown with both lists, the findings as JSON.
 
-Review the changes in the report. Replace any placeholders before importing the copy. For example, Python code may still need to read a new value. Rotate any key you already shared. Check the report and the copy for private information before sharing them.
+FlowGuard counts a finding as settled only if it recorded a matching change on that step and the copy passes that check. A Python placeholder or a variable inside a quoted JavaScript string still needs your attention. New findings say “First seen in the copy”.
 
-A finding counts as settled when FlowGuard changed that step to address the issue and the check now passes. If a warning disappears without a matching change, it stays under “Needs your decision”. The report marks new warnings “First seen in the copy”.
+A private value can still appear in a field or variable name in the copy. Check the report and the copy for private information before sharing them. Replace exposed values at the source.
 
 ## What it checks
 

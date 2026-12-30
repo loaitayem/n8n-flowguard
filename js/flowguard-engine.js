@@ -47,8 +47,8 @@ const params = (n) => (isObj(n.parameters) ? n.parameters : {});
 // Sanitizing preserves node order. Names and even IDs can repeat or change.
 const nodeLabel = (n, index) => ({ index, name: nameOf(n) || `(unnamed node #${index + 1})` });
 const locations = new WeakMap();
-function located(row, index, occurrence) {
-	locations.set(row, { index, occurrence });
+function located(row, index, occurrence, render) {
+	locations.set(row, { index, occurrence, render });
 	return row;
 }
 const CODE_TYPES = new Set([T('code'), T('function'), T('functionItem')]);
@@ -76,7 +76,8 @@ function needsRetry(n) {
 }
 function finding(rule, severity, node, path, message, fix, occurrence) {
 	const label = isObj(node) ? node.name : node;
-	return located({ rule, severity, node: label ?? null, path: path || '', message, fix: fix || '' }, node?.index, occurrence);
+	const render = typeof message === 'function' ? message : null;
+	return located({ rule, severity, node: label ?? null, path: path || '', message: render ? render(String) : message, fix: fix || '' }, node?.index, occurrence, render);
 }
 function pathString(segments) {
 	let out = '';
@@ -218,9 +219,9 @@ function literalValueSpan(str) {
 	if (pm) return { start: str.length - pm[2].length, end: str.length, kind: 'literal secret', whole: false };
 	return { start: 0, end: str.length, kind: 'literal secret', whole: true };
 }
-function spansForString(str, ctx) {
+function spansForString(str, ctx, auditOnly = false) {
 	const spans = [];
-	for (const [kind, re] of PRIVATE_PATTERNS) {
+	for (const [kind, re] of (auditOnly ? PRIVATE_PATTERNS : SECRET_PATTERNS)) {
 		re.lastIndex = 0;
 		for (const m of str.matchAll(re)) {
 			const [start, end] = m.indices[1];
@@ -246,11 +247,10 @@ function spansForString(str, ctx) {
 	const kept = [];
 	let edge = -1;
 	for (const s of spans) { if (s.start >= edge) { kept.push(s); edge = s.end; } }
-	return kept.filter((s) => { const v = str.slice(s.start, s.end); return !isPlaceholder(s.kind === 'basic auth header' ? unBasic(v) : v); });
+	return kept.filter((s) => { const v = str.slice(s.start, s.end); return !(auditOnly && /^REDACTED_SET_[A-Z_][A-Z0-9_]*$/.test(v)) && !isPlaceholder(s.kind === 'basic auth header' ? unBasic(v) : v); });
 }
 const unBasic = (t) => { try { const d = atob(t); return /^[\x20-\x7e]+$/.test(d) ? d : t; } catch { return t; } };
 function isPlaceholder(v) {
-	if (/^REDACTED_SET_[A-Z_][A-Z0-9_]*$/.test(v)) return true;
 	const t = v.replace(/^=?\s*(?:bearer|basic|token|apikey)\b\s*/i, '');
 	if (/\d/.test(t)) return false;
 	return /^\W*$|^(?:undefined|null)$|^<[^<>]+>$|^\[[^[\]]+\]$|^\{[^{}]+\}$|[xX*]{6}|^\$?[A-Z]+(?:_[A-Z]+)*_(?:KEY|TOKEN|SECRET|PASSWORD)$|^(?:YOUR)?(?:API|ACCESS|AUTH)?(?:KEY|TOKEN|SECRET)?HERE$|^YOUR(?:API|ACCESS|AUTH)?(?:KEY|TOKEN|SECRET)?$/.test(t)
@@ -279,11 +279,11 @@ function walkLeaves(owner, key, path, ctx, visit, depth) {
 	}
 }
 const TOP_SKIP = new Set(['nodes', 'connections', 'pinData', 'staticData', 'id', 'versionId', 'active', 'createdAt', 'updatedAt', 'tags']);
-export function collectSecretHits(wf) {
+export function collectSecretHits(wf, auditOnly = false) {
 	const hits = [];
 	const visit = (owner, key, path, ctx) => {
 		const str = owner[key];
-		const spans = spansForString(str, { key: ctx.key, pairName: ctx.pairName, inCode: ctx.inCode });
+		const spans = spansForString(str, { key: ctx.key, pairName: ctx.pairName, inCode: ctx.inCode }, auditOnly);
 		if (spans.length) hits.push({ index: ctx.node?.index, node: ctx.node?.name ?? null, path: pathString(path), owner, key, str, spans, inCode: ctx.inCode, hint: ctx.hint || ctx.key || '', python: ctx.python, jsonHost: ctx.jsonHost });
 	};
 	nodesOf(wf).forEach((n, i) => {
@@ -315,14 +315,14 @@ export function collectSecretHits(wf) {
 	return hits;
 }
 function ruleSecrets(wf, out) {
-	for (const hit of collectSecretHits(wf)) {
+	for (const hit of collectSecretHits(wf, true)) {
 		const step = hit.index === undefined ? null : { index: hit.index, name: hit.node };
 		for (const [occurrence, span] of hit.spans.entries()) {
 			const len = span.end - span.start;
 			if (span.rule === 'FG-001') {
-				out.push(finding('FG-001', 'error', step, hit.path, `Hardcoded ${span.kind} (${len} characters, value withheld from this report).`, 'Move it to an n8n credential or an environment variable and reference it as {{ $env.NAME }}; rotate the leaked value.', occurrence));
+				out.push(finding('FG-001', 'error', step, hit.path, `Hardcoded ${span.kind} (${len} characters).`, 'Move it to an n8n credential or an environment variable and reference it as {{ $env.NAME }}; rotate the leaked value.', occurrence));
 			} else {
-				out.push(finding('FG-008', 'error', step, hit.path, `Code contains a hardcoded credential assignment (${len} characters, value withheld from this report).`, 'Read it from {{ $env.NAME }} or an n8n credential instead of writing it in code; rotate the leaked value.', occurrence));
+				out.push(finding('FG-008', 'error', step, hit.path, `Code contains a hardcoded credential assignment (${len} characters).`, 'Read it from {{ $env.NAME }} or an n8n credential instead of writing it in code; rotate the leaked value.', occurrence));
 			}
 		}
 	}
@@ -405,7 +405,7 @@ function rulePlainHttp(wf, out) {
 			for (const m of text.matchAll(/\bhttp:\/\/([^\s/?#"'{}\\]+)/gi)) {
 				const host = hostOf(m[1]);
 				if (host && !internalHost(host)) {
-					out.push(finding('FG-007', 'error', nodeLabel(n, i), pathString(path), `Plain http:// to ${host} sends data (and any token) unencrypted.`, 'Use https:// for every external host.'));
+					out.push(finding('FG-007', 'error', nodeLabel(n, i), pathString(path), show => `Plain http:// to ${show(host)} sends data (and any token) unencrypted.`, 'Use https:// for every external host.'));
 				}
 			}
 		};
@@ -488,8 +488,8 @@ function ruleGraph(wf, out, graph) {
 	for (const p of graph.problems) {
 		const src = graph.byName.get(p.src);
 		const label = src ? nodeLabel(src, graph.nodes.indexOf(src)) : p.src;
-		if (p.kind === 'target') out.push(finding('FG-009', 'error', label, `connections["${p.src}"]`, `Connection points to "${p.target}", which is not a node in this workflow.`, 'Delete the stale connection or restore the missing node.'));
-		else if (p.kind === 'source') out.push(finding('FG-009', 'error', label, `connections["${p.src}"]`, `Connections exist for "${p.src}", which is not a node in this workflow.`, 'Delete the stale connection entry.'));
+		if (p.kind === 'target') out.push(finding('FG-009', 'error', label, `connections["${p.src}"]`, show => `Connection points to "${show(p.target)}", which is not a node in this workflow.`, 'Delete the stale connection or restore the missing node.'));
+		else if (p.kind === 'source') out.push(finding('FG-009', 'error', label, `connections["${p.src}"]`, show => `Connections exist for "${show(p.src)}", which is not a node in this workflow.`, 'Delete the stale connection entry.'));
 		else out.push(finding('FG-009', 'error', label, `connections["${p.src}"]`, 'A connection entry is malformed and n8n cannot import it.', 'Re-export the workflow from n8n.'));
 	}
 	const live = graph.nodes.filter((n) => typeOf(n) !== T('stickyNote') && isActive(n));
@@ -531,8 +531,9 @@ function ruleLoops(wf, out, graph) {
 		if (comp.length < 2 && !selfLoop) continue;
 		const guarded = comp.some((nm) => GUARD_TYPES.has(typeOf(graph.byName.get(nm))) && guardHasExit(graph, graph.byName.get(nm), set));
 		if (!guarded) {
-			const first = graph.byName.get(comp.slice().sort()[0]);
-			out.push(finding('FG-010', 'error', nodeLabel(first, graph.nodes.indexOf(first)), 'connections', `Loop through ${comp.slice().sort().map((c) => `"${c}"`).join(' > ')} has no IF/Switch/Split In Batches exit, so it can run forever.`, 'Route one branch of an IF or Switch out of the loop, or use Split In Batches.'));
+			const members = comp.sort().map(name => graph.nodes.indexOf(graph.byName.get(name)));
+			const first = { name: comp[0], index: members[0] };
+			out.push(finding('FG-010', 'error', first, 'connections', show => `Loop through ${comp.map((c, i) => `"${show(c, members[i])}"`).join(' > ')} has no IF/Switch/Split In Batches exit, so it can run forever.`, 'Route one branch of an IF or Switch out of the loop, or use Split In Batches.', members.slice().sort((a,b) => a-b)));
 		}
 	}
 }
@@ -542,10 +543,10 @@ function ruleIdentity(wf, out, graph) {
 	graph.nodes.forEach((n, i) => {
 		const label = nodeLabel(n, i);
 		if (typeof n.name !== 'string' || !n.name) out.push(finding('FG-011', 'error', label, 'name', 'A node has no name, so connections cannot refer to it.', 'Give every node a unique name.'));
-		else if (seenNames.has(n.name)) out.push(finding('FG-011', 'error', label, 'name', `Duplicate node name "${n.name}": expressions and connections become ambiguous.`, 'Rename one of the nodes.'));
+		else if (seenNames.has(n.name)) out.push(finding('FG-011', 'error', label, 'name', show => `Duplicate node name "${show(n.name)}": expressions and connections become ambiguous.`, 'Rename one of the nodes.'));
 		else seenNames.add(n.name);
 		if (typeof n.id !== 'string' || !n.id) out.push(finding('FG-011', 'warning', label, 'id', 'The node has no id; n8n will invent one on import.', 'Keep exported ids so re-imports update the same node.'));
-		else if (seenIds.has(n.id)) out.push(finding('FG-011', 'error', label, 'id', `Duplicate node id "${n.id}".`, 'Give every node a unique id.'));
+		else if (seenIds.has(n.id)) out.push(finding('FG-011', 'error', label, 'id', show => `Duplicate node id "${show(n.id)}".`, 'Give every node a unique id.'));
 		else seenIds.add(n.id);
 		if (!typeOf(n)) out.push(finding('FG-011', 'error', label, 'type', 'The node has no type.', 'Re-export the workflow from n8n.'));
 		if (typeof n.typeVersion !== 'number' || !(n.typeVersion > 0)) out.push(finding('FG-011', 'error', label, 'typeVersion', 'typeVersion is missing or not a number, which breaks import.', 'Set typeVersion to the version your n8n shows for this node.'));
@@ -562,7 +563,7 @@ function ruleNodeKinds(wf, out) {
 		if (DEPRECATED.has(type)) {
 			out.push(finding('FG-012', 'warning', nodeLabel(n, i), 'type', `${DEPRECATED.get(type)} is a legacy node.`, `Replace it with the ${REPLACEMENT.get(type)} node.`));
 		} else if (!type.startsWith('n8n-nodes-base.') && !type.startsWith('@n8n/n8n-nodes-langchain.')) {
-			out.push(finding('FG-012', 'warning', nodeLabel(n, i), 'type', `Community node "${type}": the package version is not recorded in the workflow file, so it cannot be pinned from here.`, 'Pin the package version on your n8n instance and review its source before use.'));
+			out.push(finding('FG-012', 'warning', nodeLabel(n, i), 'type', show => `Community node "${show(type)}": the package version is not recorded in the workflow file, so it cannot be pinned from here.`, 'Pin the package version on your n8n instance and review its source before use.'));
 		}
 	});
 }
@@ -673,205 +674,184 @@ function redactInCode(str, span, name, python) {
 	if (isQuote) return `${str.slice(0, span.start)}${q} + $env.${name} + ${q}${str.slice(span.end)}`;
 	return `${str.slice(0, span.start)}$env.${name}${str.slice(span.end)}`;
 }
-// Collect private text before any edits. The audit skips some fields (for example
-// IDs and broken connections), but they can still be copied or quoted in a report.
-function outputGuard(workflow, hits = collectSecretHits(workflow)) {
-	const values = new Map();
-	const reserved = new Set(JSON.stringify(workflow).match(/REDACTED_\d+/g));
-	let sequence = 0;
-	function remember(text) {
-		if (!values.has(text)) {
-			let replacement;
-			do { replacement = `REDACTED_${++sequence}`; } while (reserved.has(replacement));
-			values.set(text, replacement);
-		}
-		return values.get(text);
-	}
-	for (const h of hits) for (const s of h.spans) remember(h.str.slice(s.start, s.end));
-	const inspect = (x) => {
-		if (typeof x === 'string') {
-			for (const s of spansForString(x, { inCode: true })) remember(x.slice(s.start, s.end));
-		} else if (x && typeof x === 'object') {
-			for (const [key, value] of Object.entries(x)) { inspect(key); inspect(value); }
-		}
+function scrubNames(wf, changes) {
+	const used = new Set(nodesOf(wf).map(nameOf));
+	const pairs = [];
+	let seq = 0;
+	const scrub = (t) => spansForString(t, { key: 'name' }).reverse().reduce((o, sp) => `${o.slice(0, sp.start)}REDACTED_SECRET_${++seq}${o.slice(sp.end)}`, t);
+	const rename = (old, stem, node, index) => {
+		let next = stem;
+		for (let k = 2; used.has(next); k += 1) next = `${stem}_${k}`;
+		used.add(next); pairs.push([old, next]);
+		changes.push({ rule: 'FG-001', node: node ? next : null, path: 'name', action: 'renamed to remove a secret; connections follow' });
+		located(changes.at(-1), index, 0);
 	};
-	inspect(workflow);
-	const escape = v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const words = [...values.keys()].sort((a,b) => b.length - a.length);
-	const pattern = words.length ? new RegExp(words.map(escape).join('|'), 'gi') : null;
-	function hide(text) {
-		if (!pattern || typeof text !== 'string') return text;
-		return text.replace(pattern, v => remember(v));
-	}
-	const nodes = nodesOf(workflow);
-	const counts = new Map();
-	for (const n of nodes) counts.set(nameOf(n), (counts.get(nameOf(n)) || 0) + 1);
-	const labels = nodes.map((n, i) => {
-		const name = nameOf(n);
-		if (hide(name) !== name) return `Step ${i + 1} (name hidden)`;
-		if (!name) return nodeLabel(n, i).name;
-		if (counts.get(name) === 1) return name;
-		const method = isHttp(n) ? ', ' + hide(httpMethod(n)) : '';
-		return `${name} (step ${i + 1}${method})`;
-	});
-	const row = (entry) => {
-		const safe = Object.fromEntries(Object.entries(entry).map(([k,v]) => [k,hide(v)]));
-		if (entry.rule === 'FG-005' && entry.fix) safe.fix = 'Check the attempt limit and wait time before enabling retries. Prevent duplicate writes if the request changes data.';
-		const index = locations.get(entry)?.index;
-		if (index !== undefined) safe.node = labels[index];
-		return safe;
-	};
-	return { hide, row };
-}
-function retryDescription(node) {
-	const n = Number(node.maxTries);
-	if (!Number.isSafeInteger(n) || n < 1) return 'Retry on failure is on. Check the attempt limit before running this step.';
-	return n === 1 ? 'This step allows only 1 attempt.' : `This step can make up to ${n} attempts in total.`;
+	for (const [i, n] of nodesOf(wf).entries()) if (scrub(nameOf(n)) !== nameOf(n)) rename(n.name, scrub(n.name), true, i);
+	if (typeof wf.name === 'string' && scrub(wf.name) !== wf.name) rename(wf.name, scrub(wf.name), false);
+	const esc = (t) => JSON.stringify(t).slice(1, -1);
+	return pairs.sort((x, y) => y[0].length - x[0].length).reduce((text, [o, nn]) => text.split(esc(o)).join(esc(nn)), JSON.stringify(wf));
 }
 export function sanitizeWorkflow(workflow) {
-	const draft = JSON.parse(JSON.stringify(workflow));
-	const hits = collectSecretHits(draft);
-	const { hide, row } = outputGuard(workflow, hits);
 	const changes = [];
-	const record = (change, index, occurrence) => {
-		const safe = row(located(change, index, occurrence));
-		changes.push(located(safe, index, occurrence));
-	};
+	const wf = JSON.parse(scrubNames(JSON.parse(JSON.stringify(workflow)), changes));
 	const envVars = [];
 	const byValue = new Map();
 	const taken = new Set();
 	const nameFor = (value, node, hint) => {
 		if (byValue.has(value)) return byValue.get(value);
-		const stem = [envToken(node) || 'WORKFLOW', envToken(hint)].filter(Boolean).join('_').slice(0, 56);
+		const stem = [envToken(node) || 'WORKFLOW', envToken(hint)].filter(Boolean).join('_').slice(0, 56) || 'FLOWGUARD_SECRET';
 		let name = stem;
 		for (let n = 2; taken.has(name); n += 1) name = `${stem}_${n}`;
-		if (hide(node) !== node || hide(hint) !== hint || hide(name) !== name) {
-			// A private value can itself look like the next neutral name.
-			const start = envVars.length + 1;
-			for (let n = start; n <= start + taken.size + 32; n++) {
-				name = [`FLOWGUARD_VALUE_${n}`, `FG_${n}`, `INPUT_${n}`]
-					.find(candidate => !taken.has(candidate) && hide(candidate) === candidate);
-				if (name) break;
-			}
-			if (!name) throw new Error('Could not assign a variable name.');
-		}
 		taken.add(name);
 		byValue.set(value, name);
 		envVars.push(name);
 		return name;
 	};
 	const jsonHosts = new Set();
-	const stepNames = new Set(nodesOf(workflow).map(nameOf));
-	for (const hit of hits) {
-		let str = hit.str;
-		const refs = [...str.matchAll(/(?:\$\(\s*|\$node\[\s*)(["'])(.*?)\1\s*[)\]]/g)]
-			.filter(m => stepNames.has(m[2]));
+	for (const hit of collectSecretHits(wf)) {
+		let str = hit.owner[hit.key];
 		if (hit.jsonHost) jsonHosts.add(hit.jsonHost);
-		// Edit right to left, but keep the original occurrence for the report.
-		for (let i = hit.spans.length - 1; i >= 0; i--) {
-			const span = hit.spans[i];
-			const change = { rule: span.rule, node: hit.node, path: hit.path };
-			if (refs.some(m => m.index <= span.start && m.index + m[0].length >= span.end)) {
-				record({ ...change, action: 'Updated the reference to the renamed step.' }, hit.index, i);
-				continue;
-			}
-			if (hit.path === 'name') {
-				record({ ...change, action: hit.node === null ? 'FlowGuard hid a value in the workflow name.' : 'FlowGuard hid a value in the step name.' }, hit.index, i);
-				continue;
-			}
-			const name = nameFor(str.slice(span.start, span.end), hit.node, span.hint || hit.hint);
+		for (const span of [...hit.spans].sort((a, b) => b.start - a.start)) {
+			const value = str.slice(span.start, span.end);
+			const name = nameFor(value, hit.node, span.hint || hit.hint);
 			const whole = span.start === 0 && span.end === str.length;
-			if (hit.inCode) str = redactInCode(str, span, name, hit.python);
-			else if (str.startsWith('=') && !whole) str = redactInExpression(str, span, name);
-			else str = `${hit.jsonHost ? '' : '='}${str.slice(0, span.start)}{{ $env.${name} }}${str.slice(span.end)}`;
-			const action = hit.python ? 'Inserted a Python placeholder.' : 'redacted to an environment variable';
-			record({ ...change, action, env: name }, hit.index, i);
+			let next;
+			if (hit.inCode) next = redactInCode(str, span, name, hit.python);
+			else if (str.startsWith('=') && !whole) next = redactInExpression(str, span, name);
+			else next = `${hit.jsonHost ? '' : '='}${str.slice(0, span.start)}{{ $env.${name} }}${str.slice(span.end)}`;
+			str = next;
+			changes.push({ rule: span.rule, node: hit.node, path: hit.path, action: 'redacted to an environment variable', env: name });
+			const edit = located(changes.at(-1), hit.index, hit.spans.indexOf(span));
+			if (hit.inCode) {
+				const at = next.indexOf('$env.' + name, span.start - 1);
+				locations.get(edit).placeholder = hit.python || scanCode(next, false).strings.some(([a,b]) => a <= at && at < b);
+			}
 		}
 		hit.owner[hit.key] = str;
 	}
 	for (const h of jsonHosts) h.owner[h.key] = `=${JSON.stringify(h.parsed, null, h.pretty ? 2 : 0)}`;
-	// Include property names, graph endpoints, embedded references and metadata.
-	let copies = 0;
-	// A literal may also be a schema identifier. Keep the schema intact even
-	// when, for example, the user put the word "parameters" in a password.
-	const fields = new Set(['nodes', 'connections', 'settings', 'parameters', 'type', 'typeVersion', 'position', 'id', 'name',
-		'node', 'index', 'main', 'options', 'timeout', 'retryOnFail', 'maxTries', 'waitBetweenTries', 'executionTimeout',
-		'errorWorkflow', 'password', 'apiKey', 'token', 'secret', 'authorization', 'value', ...CODE_KEYS]);
-	function clean(value) {
-		if (typeof value === 'string') {
-			const safe = hide(value);
-			if (safe !== value) copies++;
-			return safe;
-		}
-		if (Array.isArray(value)) return value.map(clean);
-		if (!isObj(value)) return value;
-		const names = value === draft.connections || value === draft.pinData;
-		return Object.fromEntries(Object.entries(value).map(([k,v]) => [!names && fields.has(k) ? k : clean(k), clean(v)]));
+	let c = 0;
+	const found = [...byValue.keys()].filter((v) => v.length > 7).sort((x, y) => y.length - x.length);
+	if (found.length) {
+		const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		// Longest key first, in one pass, so no part of a key stays and our own names are never read again.
+		const rx = (list) => new RegExp(`((?:\\$env\\.|REDACTED_SET_)(?:${envVars.join('|')})(?!\\w))|${list.join('|')}`, 'g');
+		const word = (v) => v.length < 25 && /^[a-z_]+$/i.test(v) && !/[A-Z][a-z][A-Z]|[a-z][A-Z]{2,}[a-z]/.test(v);
+		// A password can be a plain word such as "password". If the workflow also uses that word as a name (a field,
+		// $json.password, password=, { password }), only copies that stand where a value stands are removed.
+		const src = JSON.stringify(workflow);
+		const Q = '\\\\{0,9}["\'`]';
+		const isName = (v) => word(v) && new RegExp([`[\\w)\\]]\\??\\.${v}`, `[\\w)\\]]\\[\\s*${Q}${v}${Q}`, `${Q}\\w*${v}\\w*${Q}\\s*:`, `(?:[{,]|\\\\n)\\s*\\w*${v}\\w*\\s*:`,
+			`[&?;\\s"]\\w*${v}\\w*\\s?=(?!=)`, `\\{\\s*${v}\\s*[,}]`, `"(?:name|key|node|\\w*[fF]ield\\w*)":"${v}"`].join('|')).test(src);
+		const names = new Set(found.filter(isName));
+		const atValue = (v) => `(?<=(?<![=!<>])[:=]\\s*${Q})(?<!name${Q}\\s*:\\s*${Q})${v}(?=${Q})|(?<=(?<![=!<>])[:=])${v}(?=[&@\\s]|$)`;
+		const any = rx(found.map((v) => (names.has(v) ? atValue(v) : esc(v))));
+		const keys = found.filter((v) => !word(v)).map(esc);
+		const hard = keys.length ? rx(keys) : null;
+		const swap = (s, r) => (r ? s.replace(r, (m, own) => own || (c += 1, `REDACTED_${byValue.get(m)}`)) : s);
+		const go = (x, all, at = '') => {
+			if (typeof x === 'string') return names.has(x) && !/^(?:name|key|node|type)$|field/i.test(at) ? (c += 1, `REDACTED_${byValue.get(x)}`) : swap(x, any);
+			if (Array.isArray(x)) return x.map((y) => go(y, false, at));
+			if (!isObj(x)) return x;
+			const kind = 'typeVersion' in x || 'index' in x;
+			return Object.fromEntries(Object.entries(x).map(([f, y]) => [swap(f, all ? any : hard), kind && f === 'type' && typeof y === 'string' ? swap(y, hard) : go(y, x === wf && (f === 'connections' || f === 'pinData'), f)]));
+		};
+		const clean = go(wf);
+		for (const f of Object.keys(wf)) delete wf[f];
+		Object.assign(wf, clean);
 	}
-	const wf = clean(draft);
-	const original = nodesOf(workflow);
-	if (wf.name !== workflow.name && typeof wf.name === 'string' && !hits.some(h => h.index === undefined && h.path === 'name')) {
-		record({ rule:'FG-SECRET-COPY', node:null, path:'name', action:'FlowGuard hid a value in the workflow name.' });
-	}
-	nodesOf(wf).forEach((n,i) => {
-		if (nameOf(n) !== nameOf(original[i]) && !hits.some(h => h.index === i && h.path === 'name')) {
-			record({ rule:'FG-SECRET-COPY', node:nameOf(n), path:'name', action:'FlowGuard hid a value in the step name.' }, i);
-		}
-	});
-	if (copies && !changes.some(c => c.path === 'name')) record({rule:'FG-SECRET-COPY', node:null, path:'*', action:`removed ${copies} key copies`});
+	if (c) changes.push({ rule: 'FG-SECRET-COPY', node: null, path: '*', action: `removed ${c} key copies` });
 	for (const [index, n] of nodesOf(wf).entries()) {
 		if (!isHttp(n) || !isActive(n)) continue;
 		if (!isObj(n.parameters)) n.parameters = {};
 		if (!isObj(n.parameters.options)) n.parameters.options = {};
 		if (!(Number(n.parameters.options.timeout) > 0 || isExprValue(n.parameters.options.timeout))) {
 			n.parameters.options.timeout = 30000;
-			record({ rule: 'FG-004', node: nameOf(n), path: 'parameters.options.timeout', action: 'set timeout to 30000 ms' }, index);
+			changes.push({ rule: 'FG-004', node: nameOf(n), path: 'parameters.options.timeout', action: 'set timeout to 30000 ms' });
+			located(changes.at(-1), index);
 		}
 		if (['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'].includes(httpMethod(n)) && n.retryOnFail === undefined) {
 			n.retryOnFail = true;
 			if (n.maxTries === undefined) n.maxTries = 3;
 			if (n.waitBetweenTries === undefined) n.waitBetweenTries = 2000;
-			record({ rule: 'FG-005', node: nameOf(n), path: 'retryOnFail', action: retryDescription(n) }, index);
+			changes.push({ rule: 'FG-005', node: nameOf(n), path: 'retryOnFail', action: 'enabled 3 retries (safe methods only)' });
+			located(changes.at(-1), index);
 		}
 	}
 	if (!isObj(wf.settings)) wf.settings = {};
 	if (!(Number(wf.settings.executionTimeout) > 0)) {
 		wf.settings.executionTimeout = 300;
-		record({ rule: 'FG-014', node: null, path: 'settings.executionTimeout', action: 'set executionTimeout to 300 seconds' });
+		changes.push({ rule: 'FG-014', node: null, path: 'settings.executionTimeout', action: 'set executionTimeout to 300 seconds' });
 	}
 	return { workflow: wf, changes, envVars, after: audit(wf) };
 }
 export function escapeMarkdownCell(value) {
 	return String(value === null || value === undefined ? '' : value).replace(/\r\n|\r|\n/g, ' ').replace(/[\\`*_[\]<>|~]/g, '\\$&');
 }
-// Only a recorded edit at the same location can settle a finding. Keep
-// separate queues for repeated findings and for different issues in one field.
-export function compareWithCopy(workflow, result, sanitized, guard = outputGuard(workflow)) {
-	const { row, hide } = guard;
+// Only workflow text goes through show. The copy, rule data and prose stay separate.
+function outputGuard(workflow, sanitized) {
+	const words = new Set();
+	for (const h of collectSecretHits(workflow, true)) for (const span of h.spans) {
+		const value = h.str.slice(span.start, span.end);
+		const inner = /^=\s*(?:\{\{\s*)?(["'`])(.+)\1\s*(?:\}\})?$/.exec(value)?.[2] || value;
+		words.add(inner.toUpperCase());
+		if (envToken(inner)) words.add(envToken(inner));
+	}
+	function show(text) {
+		if (!text) return text;
+		const upper = text.toUpperCase();
+		for (const word of words) if (upper.includes(word)) return '(hidden)';
+		return spansForString(text, { inCode: true }, true).length ? '(hidden)' : text;
+	}
+	const nodes = nodesOf(workflow), copy = nodesOf(sanitized?.workflow);
+	const names = Map.groupBy(nodes, nameOf);
+	const used = new Set(names.keys());
+	const labels = nodes.map((n, i) => {
+		const name = nameOf(n), hidden = show(name) !== name, method = httpMethod(n);
+		const suffix = isHttp(n) && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method) ? ', ' + method : '';
+		if (name && !hidden && names.get(name).length === 1) return name;
+		const stem = hidden ? `Step ${i+1} (name hidden)` :
+			name ? `${name} (step ${i+1}${suffix})` : nodeLabel(n, i).name;
+		let label = stem;
+		for (let k = 2; used.has(label); k++) label = `${stem} #${k}`;
+		used.add(label);
+		return label;
+	});
+	const row = entry => {
+		const { index, render, placeholder } = locations.get(entry) || {};
+		const safe = { ...entry, node: labels[index] ?? show(entry.node), path: show(entry.path) };
+		if (render) safe.message = render((text, i) => labels[i] ?? show(text));
+		if (entry.env) safe.env = show(entry.env);
+		if (placeholder) safe.action = 'Inserted a placeholder.';
+		if (entry.path === 'name' && entry.action && !entry.env) safe.action = 'Changed the name.';
+		if (entry.rule === 'FG-005' && entry.fix) safe.fix = 'Check the attempt limit and prevent duplicate writes before enabling retries.';
+		if (entry.rule === 'FG-005' && entry.action) {
+			const n = Number(copy[index]?.maxTries);
+			safe.action = !Number.isSafeInteger(n) || n < 1 ? 'Check the attempt limit before running this step.' :
+				n === 1 ? 'This step allows only 1 attempt.' : `This step can make up to ${n} attempts in total.`;
+		}
+		return safe;
+	};
+	return { show, row };
+}
+// Compare raw locations before preparing any text for display.
+export function compareWithCopy(workflow, result, sanitized, guard = outputGuard(workflow, sanitized)) {
+	const { row, show } = guard;
 	const key = f => {
 		const { index, occurrence } = locations.get(f) || {};
-		const step = index ?? hide(f.node);
+		if (f.rule === 'FG-010') return JSON.stringify([f.rule, occurrence]);
+		const path = f.rule === 'FG-009' && index !== undefined && f.path.startsWith('connections[') ? 'edge' : f.path;
 		const kind = f.rule === 'FG-008' && occurrence === undefined ? f.message : '';
-		return JSON.stringify([f.rule, step, hide(f.path), occurrence, kind]);
+		return JSON.stringify([f.rule, index ?? f.node, path, occurrence, kind]);
 	};
-	const edits = new Map();
-	for (const c of sanitized.changes) {
-		const k = key(c);
-		if (!edits.has(k)) edits.set(k, []);
-		edits.get(k).push(c);
-	}
-	const remaining = new Map();
-	for (const f of result.findings) {
-		const k = key(f);
-		if (!remaining.has(k)) remaining.set(k, []);
-		remaining.get(k).push(f);
-	}
+	const edits = Map.groupBy(sanitized.changes, key);
+	const remaining = Map.groupBy(result.findings, key);
 	const fixed = [], open = [];
 	for (const f of sanitized.after.findings) {
-		const original = remaining.get(key(f))?.shift();
+		const k = key(f), original = remaining.get(k)?.shift();
 		const item = row(f);
-		if (f.rule === 'FG-005' && edits.has(key(f))) {
-			item.message = edits.get(key(f))[0].action;
+		if (f.rule === 'FG-005' && edits.has(k)) {
+			item.message = row(edits.get(k)[0]).action;
 			item.fix = 'Set the attempt limit to at least 2 if it is safe to repeat the request.';
 		}
 		if (f.rule === 'FG-007') {
@@ -888,13 +868,16 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 		for (const f of originals) {
 			const edit = edits.get(k)?.shift();
 			const item = row(f);
-			if (edit && edit.path === 'parameters.pythonCode' && edit.env) {
-				item.message = `${item.node} has a placeholder. Connect it to the new value before running the workflow.`;
-				item.fix = `Replace REDACTED_SET_${edit.env} in the Python code.`;
+			if (locations.get(edit)?.placeholder) {
+				item.message = `${item.node} still contains a placeholder. Connect it to the new value before running the workflow.`;
+				item.fix = 'Update the code to read the new value.';
+			} else if (edit?.env && show(edit.env) !== edit.env) {
+				item.message = 'The variable name may contain private information.';
+				item.fix = 'Choose a new variable name and update its references in the copy.';
 			} else if (edit) {
 				const change = edit.env ? `FlowGuard replaced the value with a reference to ${edit.env}.` :
 					edit.rule === 'FG-004' ? 'This request times out after 30 seconds.' :
-					edit.rule === 'FG-014' ? 'A run stops after 5 minutes.' : edit.action;
+					edit.rule === 'FG-014' ? 'A run stops after 5 minutes.' : row(edit).action;
 				fixed.push({ ...item, change });
 				continue;
 			} else {
@@ -907,28 +890,27 @@ export function compareWithCopy(workflow, result, sanitized, guard = outputGuard
 		}
 	}
 	const rules = result.rules.map(r => ({ id: r.id, before: r.count, after: open.filter(f => f.rule === r.id).length }));
-	const added = open.filter(f => f.firstSeen);
 	let summary = '';
-	if (fixed.length === 1 && result.findings.length === 1 && open.length === 1 && added[0]?.rule === 'FG-013') {
-		summary = `The copy resolved the original finding. One new warning appeared on ${added[0].node}. Check for duplicate writes.`;
+	if (fixed.length === 1 && result.findings.length === 1 && open.length === 1 && open[0].firstSeen && open[0].rule === 'FG-013') {
+		summary = `The copy resolved the original finding. One new warning appeared on ${open[0].node}. Check for duplicate writes.`;
 	}
 	return { fixed, open, rules, summary };
 }
 export function buildReport(workflow, result, sanitized) {
-	const guard = outputGuard(workflow);
+	const guard = outputGuard(workflow, sanitized);
 	const name = typeof workflow.name === 'string' ? workflow.name : '(unnamed workflow)';
 	const comparison = sanitized ? compareWithCopy(workflow, result, sanitized, guard) : null;
 	const count = severity => comparison.open.filter(f => f.severity === severity).length;
 	return {
 		tool: 'FlowGuard for n8n',
 		version: VERSION,
-		note: 'FlowGuard checked the exported file in this browser without running the workflow. Nothing was uploaded. Check the report and the copy for private information before sharing them.',
-		workflow: { name: guard.hide(name) === name ? name : 'Workflow name hidden', nodes: result.summary.nodes },
+		note: 'FlowGuard checked the file locally without running it. Check the report and the copy for private information before sharing them.',
+		workflow: { name: guard.show(name) === name ? name : 'Workflow name hidden', nodes: result.summary.nodes },
 		verdict: result.verdict,
 		summary: result.summary,
 		rules: result.rules,
 		findings: result.findings.map(guard.row),
-		sanitizer: sanitized ? { envVars: sanitized.envVars, changes: sanitized.changes, errorsAfter: count('error'), warningsAfter: count('warning') } : null,
+		sanitizer: sanitized ? { envVars: sanitized.envVars.filter(v => guard.show(v) === v), changes: sanitized.changes.map(guard.row), errorsAfter: count('error'), warningsAfter: count('warning') } : null,
 		comparison,
 	};
 }
@@ -961,12 +943,12 @@ export function reportToMarkdown(report) {
 		else lines.push('Nothing. The copy has no findings under these rules.', '');
 	}
 	if (report.sanitizer && report.sanitizer.envVars.length) {
-		lines.push('## Keys to replace', '', 'These keys stood in the workflow file. Make new ones where they came from, then set them on your n8n instance under these names. Replace any placeholders before importing the copy.', '');
+		lines.push('## Environment variables to set', '', 'FlowGuard created these names. Replace any exposed values at the source, then set the new values under these names in n8n.', '');
 		for (const v of report.sanitizer.envVars) lines.push(`- \`${v}\``);
 		lines.push('');
 	}
 	lines.push('## All rules', '');
 	table(c ? ['Rule', 'Check', 'Original', 'Sanitized copy'] : ['Rule', 'Check', 'Result'], report.rules.map((r, i) => [r.id, e(r.title), times(r.count), ...(c ? [times(c.rules[i].after)] : [])]));
-	lines.push('## Limits of this check', '', '- It reads the exported file only. It cannot see credentials stored inside n8n, your instance settings, or what happens when the workflow runs.', '- The checks for duplicates and error branches look at names and connections. They do not prove that the logic is right.', '');
+	lines.push('## Limits of this check', '', '- FlowGuard cannot see credentials or settings stored in n8n.', '- Check for duplicate writes and test error branches before going live.', '');
 	return lines.join('\n');
 }

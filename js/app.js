@@ -1,5 +1,3 @@
-// Page controller. All user-controlled text (workflow JSON, node names, file names, findings) reaches the DOM through
-// textContent only; this file never builds markup from strings.
 import { MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
 import { PRESETS, DEFAULT_PRESET, presetJson } from './presets.js';
 
@@ -71,14 +69,8 @@ function renderComparison() {
 	].filter(Boolean);
 	const review = issues.length ? `Review ${issues.join(' and ')}.` : '';
 	$('comparison-summary').textContent = [c.summary, totals, review].filter(Boolean).join(' ');
-	// One remark for several steps stands once, with the steps before it.
 	const items = (list, words) => {
-		const groups = new Map();
-		for (const f of list) {
-			const key = JSON.stringify([f.rule, f.message, words(f)]);
-			if (!groups.has(key)) groups.set(key, []);
-			groups.get(key).push(f);
-		}
+		const groups = Map.groupBy(list, f => JSON.stringify([f.rule, f.message, words(f)]));
 		return [...groups.values()].map((same) => {
 			const li = el('li');
 			li.append(el('strong', '', same.map((f) => (f.node === null ? 'Whole workflow' : f.node)).join(' · ')), el('span', 'msg', same[0].message), el('span', 'fix', words(same[0])));
@@ -87,28 +79,25 @@ function renderComparison() {
 	};
 	$('fixed-head').textContent = `Settled in the copy: ${c.fixed.length}`;
 	$('open-head').textContent = `Needs your decision: ${c.open.length}`;
-	$('fixed-list').replaceChildren(...(c.fixed.length ? items(c.fixed, (f) => `Done: ${f.change}`) : [el('li', 'none', 'Nothing could be settled without you.')]));
-	$('open-list').replaceChildren(...(c.open.length ? items(c.open, (f) => `To do: ${f.fix}`) : [el('li', 'none', 'Nothing. The copy has no findings under these rules.')]));
+	$('fixed-list').replaceChildren(...(c.fixed.length ? items(c.fixed, (f) => `Done: ${f.change}`) : [el('li', 'none', 'No findings settled.')]));
+	$('open-list').replaceChildren(...(c.open.length ? items(c.open, (f) => `To do: ${f.fix}`) : [el('li', 'none', 'No findings remain under these rules.')]));
 }
 
 function renderSanitizer() {
-	const s = state.sanitized;
-	$('btn-sanitized').disabled = !s;
-	$('btn-report-md').disabled = !s;
-	$('btn-report-json').disabled = !s;
+	const s = state.report?.sanitizer;
+	for (const id of ['btn-sanitized','btn-report-md','btn-report-json']) $(id).disabled = !s;
+	$('env-heading').hidden = !s?.envVars.length;
 	if (!s) {
 		$('sanitize-summary').textContent = '';
 		$('env-list').replaceChildren();
 		return;
 	}
 	const settings = s.changes.filter(c => ['FG-004', 'FG-005', 'FG-014'].includes(c.rule)).length;
-	const names = s.changes.filter(c => c.path === 'name');
+	const names = s.changes.filter(c => c.path === 'name' && !c.env);
 	const messages = [];
 	if (names.some(c => c.node === null)) messages.push('FlowGuard hid a value in the workflow name.');
-	const steps = new Set(names.filter(c => c.node !== null).map(c => c.node)).size;
+	const steps = names.filter(c => c.node !== null).length;
 	if (steps) messages.push(`FlowGuard hid values in ${plural(steps, 'step name', 'step names')}.`);
-	if (s.envVars.length) messages.push(`The copy needs ${plural(s.envVars.length, 'environment variable', 'environment variables')}.`);
-	if (s.changes.some(c => c.path === '*')) messages.push('FlowGuard hid other copies of private values.');
 	messages.push(settings ? `FlowGuard changed ${plural(settings, 'setting', 'settings')}.` : 'No settings changed.');
 	$('sanitize-summary').textContent = messages.join(' ');
 	$('env-list').replaceChildren(...s.envVars.map((name) => el('li', 'env', name)));
@@ -137,8 +126,7 @@ function runAudit() {
 			state.report = buildReport(out.workflow, out.result, state.sanitized);
 		}
 	} catch {
-		// Never leave an earlier workflow available for download or echo input from an exception.
-		out = { ok: false, error: 'FlowGuard could not prepare the sanitized copy. Check the workflow before sharing it.' };
+		out = { ok: false, error: 'Check the workflow. FlowGuard could not prepare a copy.' };
 	}
 	if (out.ok) {
 		$('parse-error').hidden = true;
