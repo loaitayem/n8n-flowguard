@@ -41,7 +41,7 @@ The page reads the workflow in your browser tab. Its security policy blocks netw
 
 ## What it does not do
 
-It reads the exported file and runs nothing. It cannot see your credentials, your server or what a workflow does with real data. No findings means that these 14 rules found nothing, not that a workflow is safe.
+It reads the exported file and runs nothing. It cannot see your credentials, your server or what a workflow does with real data. No findings means that these 14 rules found nothing, not that a workflow is safe. A step's name or a comment is never taken as proof that repeats are stopped. A write counts as protected when its request sends an Idempotency-Key header with a value from the event. It also counts when every path to it goes through the Kept output of a Remove Duplicates step that compares such a value with previous executions. Use the ID of the event, the one that stays the same when the event is sent again. FlowGuard reads plain paths such as `$json.body.id`. It cannot tell where an earlier step got that value from.
 
 ## Run it yourself
 
