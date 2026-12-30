@@ -704,7 +704,7 @@ function ruleIdempotency(wf, out, graph) {
 			: isFixedText(comparedValue(params(weak))) ? (show) => `"${show(nameOf(weak))}" compares the same text for every event. Compare the event or message ID, as an expression.`
 			: (show) => `"${show(nameOf(weak))}" looks at previous runs. Check that the value it compares stays the same when the same event arrives again and differs for each new event.`;
 		else if (oneRun) message = (show) => `"${show(nameOf(oneRun))}" only compares the items of one run. The same event or mail arriving again starts a new run and can then be written twice.`;
-		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this write again? This file does not show that a repeat is stopped before it.`;
+		else if (hint) message = (show) => `Check "${show(nameOf(hint))}". Could a second delivery of the same event trigger this write again?`;
 		if (mayOnlyRead(n)) { const say = message; message = (show) => `If this step changes data: ${typeof say === 'function' ? say(show) : say}`; }
 		out.push(finding('FG-013', 'warning', nodeLabel(n, i), 'connections', message, 'On every path to this write, add Remove Duplicates with the operation "Remove Items Processed in Previous Executions". Compare the event or message ID, so that the same event always gives the same value. For a web request you can send that ID as an Idempotency-Key header instead, if the service supports it.'));
 	});
