@@ -1,10 +1,10 @@
 // Page controller. All user-controlled text (workflow JSON, node names, file names, findings) reaches the DOM through
 // textContent only; this file never builds markup from strings.
-import { MAX_INPUT_CHARS, RULES, auditText, buildReport, compareWithCopy, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
+import { MAX_INPUT_CHARS, RULES, auditText, buildReport, reportToMarkdown, sanitizeWorkflow } from './flowguard-engine.js';
 import { PRESETS, DEFAULT_PRESET, presetJson } from './presets.js';
 
 const $ = (id) => document.getElementById(id);
-const state = { filter: 'all', run: 0, workflow: null, result: null, sanitized: null, preset: null };
+const state = { filter: 'all', run: 0, report: null, sanitized: null, preset: null };
 
 function el(tag, className, text) {
 	const node = document.createElement(tag);
@@ -24,12 +24,12 @@ function setPreset(id) {
 
 function verdictText(result) {
 	const s = result.summary;
-	if (result.verdict === 'PASS') return `PASS: no findings across ${plural(s.nodes, 'node', 'nodes')}; all ${s.rulesChecked} rules are clean.`;
+	if (result.verdict === 'PASS') return `PASS. No findings in ${plural(s.nodes, 'node', 'nodes')}. All ${s.rulesChecked} rules are clean.`;
 	return `${result.verdict}: ${plural(s.errors, 'error', 'errors')} and ${plural(s.warnings, 'warning', 'warnings')} across ${plural(s.nodes, 'node', 'nodes')}; ${s.rulesPassed} of ${s.rulesChecked} rules are clean.`;
 }
 
 function renderFindings() {
-	const rows = state.result ? state.result.findings.filter((f) => state.filter === 'all' || f.severity === state.filter) : [];
+	const rows = state.report ? state.report.findings.filter((f) => state.filter === 'all' || f.severity === state.filter) : [];
 	$('findings-body').replaceChildren(...rows.map((f) => {
 		const tr = el('tr');
 		tr.dataset.severity = f.severity;
@@ -39,24 +39,38 @@ function renderFindings() {
 		tr.append(el('td', `sev ${f.severity}`, f.severity), el('td', 'rule', f.rule), el('td', 'node', f.node === null ? '(workflow)' : f.node), issue);
 		return tr;
 	}));
-	$('findings-empty').hidden = !state.result || rows.length > 0;
+	$('findings-empty').hidden = !state.report || rows.length > 0;
 }
 
 function renderRules() {
-	const source = state.result ? state.result.rules : RULES.map((r) => ({ id: r.id, title: r.title, count: 0, status: 'pass' }));
+	const source = state.report ? state.report.rules : RULES.map((r) => ({ id: r.id, title: r.title, count: 0, status: 'pass' }));
 	$('rule-list').replaceChildren(...source.map((r) => {
 		const li = el('li');
 		li.dataset.rule = r.id;
-		li.dataset.status = state.result ? r.status : 'idle';
-		li.append(el('strong', '', `${r.id} `), document.createTextNode(`${r.title}: `), el('span', 'state', !state.result ? 'not run' : r.status === 'pass' ? 'pass' : plural(r.count, 'finding', 'findings')));
+		li.dataset.status = state.report ? r.status : 'idle';
+		li.append(el('strong', '', `${r.id} `), document.createTextNode(`${r.title}: `), el('span', 'state', !state.report ? 'not run' : r.status === 'pass' ? 'pass' : plural(r.count, 'finding', 'findings')));
 		return li;
 	}));
 }
 
 function renderComparison() {
-	const c = state.sanitized && state.result.findings.length ? compareWithCopy(state.workflow, state.result, state.sanitized) : null;
-	$('compare').hidden = !c;
-	if (!c) return;
+	const c = state.report?.comparison;
+	$('comparison-summary').textContent = '';
+	$('compare').hidden = !c || !(c.fixed.length || c.open.length);
+	if ($('compare').hidden) {
+		$('fixed-list').replaceChildren();
+		$('open-list').replaceChildren();
+		return;
+	}
+	const clean = c.rules.filter(r => r.after === 0).length;
+	const after = state.report.sanitizer;
+	const totals = `In the sanitized copy, ${clean} of ${c.rules.length} rules are clean.`;
+	const issues = [
+		after.errorsAfter && plural(after.errorsAfter, 'error', 'errors'),
+		after.warningsAfter && plural(after.warningsAfter, 'warning', 'warnings'),
+	].filter(Boolean);
+	const review = issues.length ? `Review ${issues.join(' and ')}.` : '';
+	$('comparison-summary').textContent = [c.summary, totals, review].filter(Boolean).join(' ');
 	// One remark for several steps stands once, with the steps before it.
 	const items = (list, words) => {
 		const groups = new Map();
@@ -87,13 +101,21 @@ function renderSanitizer() {
 		$('env-list').replaceChildren();
 		return;
 	}
-	const secrets = s.changes.filter((c) => c.action.startsWith('redacted')).length;
-	$('sanitize-summary').textContent = `Sanitized copy: ${secrets ? `${plural(secrets, 'secret', 'secrets')} redacted to ${plural(s.envVars.length, 'environment variable', 'environment variables')}` : 'no key was recognized'}. FlowGuard can miss a key, so read the copy before you share it. ${plural(s.changes.length - secrets, 'safe default', 'safe defaults')} added. Findings after: ${plural(s.after.summary.errors, 'error', 'errors')}, ${plural(s.after.summary.warnings, 'warning', 'warnings')} (the rest need your decisions).`;
+	const settings = s.changes.filter(c => ['FG-004', 'FG-005', 'FG-014'].includes(c.rule)).length;
+	const names = s.changes.filter(c => c.path === 'name');
+	const messages = [];
+	if (names.some(c => c.node === null)) messages.push('FlowGuard hid a value in the workflow name.');
+	const steps = new Set(names.filter(c => c.node !== null).map(c => c.node)).size;
+	if (steps) messages.push(`FlowGuard hid values in ${plural(steps, 'step name', 'step names')}.`);
+	if (s.envVars.length) messages.push(`The copy needs ${plural(s.envVars.length, 'environment variable', 'environment variables')}.`);
+	if (s.changes.some(c => c.path === '*')) messages.push('FlowGuard hid other copies of private values.');
+	messages.push(settings ? `FlowGuard changed ${plural(settings, 'setting', 'settings')}.` : 'No settings changed.');
+	$('sanitize-summary').textContent = messages.join(' ');
 	$('env-list').replaceChildren(...s.envVars.map((name) => el('li', 'env', name)));
 }
 
 function renderAll() {
-	const r = state.result;
+	const r = state.report;
 	const s = r ? r.summary : { errors: 0, warnings: 0, nodes: 0, rulesPassed: 0 };
 	$('count-errors').textContent = String(s.errors);
 	$('count-warnings').textContent = String(s.warnings);
@@ -107,23 +129,29 @@ function renderAll() {
 }
 
 function runAudit() {
-	const out = auditText($('workflow-input').value);
+	let out;
+	try {
+		out = auditText($('workflow-input').value);
+		if (out.ok) {
+			state.sanitized = sanitizeWorkflow(out.workflow);
+			state.report = buildReport(out.workflow, out.result, state.sanitized);
+		}
+	} catch {
+		// Never leave an earlier workflow available for download or echo input from an exception.
+		out = { ok: false, error: 'FlowGuard could not prepare the sanitized copy. Check the workflow before sharing it.' };
+	}
 	if (out.ok) {
-		state.workflow = out.workflow;
-		state.result = out.result;
-		state.sanitized = sanitizeWorkflow(out.workflow);
 		$('parse-error').hidden = true;
 		$('parse-error').textContent = '';
 	} else {
-		state.workflow = null;
-		state.result = null;
+		state.report = null;
 		state.sanitized = null;
 		const empty = !$('workflow-input').value.trim();
 		$('parse-error').hidden = empty;
 		$('parse-error').textContent = empty ? '' : out.error;
 	}
 	renderAll();
-	if (!out.ok) $('verdict').textContent = $('workflow-input').value.trim() ? 'Nothing to audit yet: fix the JSON above.' : 'Load a workflow to audit it.';
+	if (!out.ok) $('verdict').textContent = $('workflow-input').value.trim() ? 'Check the message above before exporting.' : 'Load a workflow to audit it.';
 	document.body.dataset.audit = String(++state.run);
 }
 
@@ -139,21 +167,17 @@ function download(filename, mime, text) {
 	$('export-status').textContent = `Downloaded ${filename} (${text.length} characters). Nothing was uploaded.`;
 }
 
-function currentReport() {
-	return buildReport(state.workflow, state.result, state.sanitized);
-}
-
 function loadFile(file) {
 	if (!file) return;
-	if (file.size > MAX_INPUT_CHARS) { $('file-status').textContent = `${file.name} is larger than 2 MB; audit one workflow at a time.`; return; }
+	if (file.size > MAX_INPUT_CHARS) { $('file-status').textContent = 'This file is larger than 2 MB. Choose a smaller export.'; return; }
 	const reader = new FileReader();
 	reader.addEventListener('load', () => {
 		$('workflow-input').value = String(reader.result);
 		setPreset(null);
-		$('file-status').textContent = `Loaded ${file.name} (${file.size} bytes) in this tab; nothing was uploaded.`;
+		$('file-status').textContent = `Loaded ${file.size} bytes in this tab. Nothing was uploaded.`;
 		runAudit();
 	});
-	reader.addEventListener('error', () => { $('file-status').textContent = `Could not read ${file.name}.`; });
+	reader.addEventListener('error', () => { $('file-status').textContent = 'Could not read this file.'; });
 	reader.readAsText(file);
 }
 
@@ -169,14 +193,14 @@ function wire() {
 		});
 	}
 	$('workflow-input').addEventListener('input', () => { setPreset(null); runAudit(); });
-	$('file-input').addEventListener('change', (e) => loadFile(e.target.files[0]));
+	$('file-input').addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; });
 	const zone = $('dropzone');
 	zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
 	zone.addEventListener('dragleave', () => zone.classList.remove('over'));
 	zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); loadFile(e.dataTransfer && e.dataTransfer.files[0]); });
 	$('btn-sanitized').addEventListener('click', () => download('flowguard-sanitized-workflow.json', 'application/json', `${JSON.stringify(state.sanitized.workflow, null, 2)}\n`));
-	$('btn-report-md').addEventListener('click', () => download('flowguard-report.md', 'text/markdown', reportToMarkdown(currentReport())));
-	$('btn-report-json').addEventListener('click', () => download('flowguard-report.json', 'application/json', `${JSON.stringify(currentReport(), null, 2)}\n`));
+	$('btn-report-md').addEventListener('click', () => download('flowguard-report.md', 'text/markdown', reportToMarkdown(state.report)));
+	$('btn-report-json').addEventListener('click', () => download('flowguard-report.json', 'application/json', `${JSON.stringify(state.report, null, 2)}\n`));
 	$('btn-egress-test').addEventListener('click', async () => {
 		const attempts = [fetch('https:/' + '/example.com/flowguard-probe', { mode: 'no-cors' }), fetch(location.href)];
 		const settled = await Promise.allSettled(attempts);

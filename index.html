@@ -62,16 +62,17 @@
 
   <section aria-labelledby="h-export">
     <h2 id="h-export">3. Fix and hand off</h2>
-    <p class="hint">The sanitized copy replaces every detected secret with <code>={{ $env.NAME }}</code> and adds a timeout, safe retries and an execution timeout where they are missing. Nodes, positions and connections are kept; only a node name that itself contains a secret is renamed, and its connections follow. Review it before importing.</p>
+    <p class="hint">The sanitized copy can hide private values, set timeouts and turn on retries. Review the changes in the report. Replace any placeholders before importing the copy.</p>
     <p id="sanitize-summary" role="status" aria-live="polite"></p>
     <ul class="plain" id="env-list"></ul>
+    <p class="hint" id="comparison-summary"></p>
     <div class="compare" id="compare" hidden>
       <div class="done"><h3 id="fixed-head"></h3><ul id="fixed-list"></ul></div>
       <div class="open"><h3 id="open-head"></h3><ul id="open-list"></ul></div>
     </div>
-    <p class="hint">The client report shows both lists, the keys to replace and every rule before and after.</p>
+    <p class="hint">Check the report and the copy for private information before sharing them.</p>
     <div class="row">
-      <button class="primary" type="button" id="btn-sanitized" disabled>Download sanitized workflow (.json)</button>
+      <button class="primary" type="button" id="btn-sanitized" disabled>Download sanitized copy (.json)</button>
       <button class="primary" type="button" id="btn-report-md" disabled>Download client report (.md)</button>
       <button class="primary" type="button" id="btn-report-json" disabled>Download report data (.json)</button>
     </div>
