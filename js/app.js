@@ -35,6 +35,9 @@ function renderFindings() {
 		const issue = el('td', 'issue');
 		issue.append(el('span', 'msg', f.message), el('span', 'fix', `Fix: ${f.fix}`));
 		tr.append(el('td', `sev ${f.severity}`, f.severity), el('td', 'rule', f.rule), el('td', 'node', f.node === null ? '(workflow)' : f.node), issue);
+		// The roles stay when a phone shows the rows as blocks (css/styles.css), so a screen reader still finds a table.
+		tr.setAttribute('role', 'row');
+		for (const td of tr.children) td.setAttribute('role', 'cell');
 		return tr;
 	}));
 	$('findings-empty').hidden = !state.report || rows.length > 0;

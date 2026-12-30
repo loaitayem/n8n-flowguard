@@ -51,9 +51,9 @@
       <button class="chip" type="button" data-filter="error" aria-pressed="false">Errors</button>
       <button class="chip" type="button" data-filter="warning" aria-pressed="false">Warnings</button>
     </div>
-    <table class="findings" id="findings">
-      <thead><tr><th>Severity</th><th>Rule</th><th>Node</th><th>Issue and fix</th></tr></thead>
-      <tbody id="findings-body"></tbody>
+    <table class="findings" id="findings" role="table">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader">Severity</th><th role="columnheader">Rule</th><th role="columnheader">Node</th><th role="columnheader">Issue and fix</th></tr></thead>
+      <tbody id="findings-body" role="rowgroup"></tbody>
     </table>
     <p class="hint" id="findings-empty" hidden>No findings.</p>
     <h3>Rule checklist</h3>
@@ -85,7 +85,7 @@
     <p>FlowGuard checks the exported JSON against the 14 rules above. It cannot see credentials stored in n8n or run your workflow. Test error branches and check for duplicate writes before going live.</p>
     <h3 id="h-beyond">What these 14 checks cannot see</h3>
     <p>They read how a workflow is built. They cannot tell whether a condition is the wrong way round, a sum is wrong or an email goes to the wrong person. An AI chat often can.</p>
-    <p>On December 30, 2026, we tested 60 short, invented workflows. AI models planted 97 faults in 40 of them. FlowGuard 1.1.1 flagged 47. Given the same question, Claude named the step for 93 faults and GPT for 92. We checked that both described the right problem for 22 faults, not all 97. These scores don’t count false alarms, and your own workflows may give other results.</p>
+    <p>On December 30, 2026, we tested 60 short, invented workflows. AI models planted 97 faults in 40 of them. FlowGuard 1.1.1 flagged 47. Claude and GPT each got one question per workflow. A separate AI judge checked their responses for each of the 97 faults without knowing which model wrote which response. Claude correctly described 93 faults and GPT described 91. These scores don’t count false alarms, and your own workflows may give other results.</p>
     <p>FlowGuard checks your workflow in this tab. If you paste or upload a copy to an online chat, its provider receives it. Only share a workflow you have permission to share. Remove any private information left in the sanitized copy. If you’re unsure, don’t send it.</p>
     <p>This is the question we asked:</p>
     <p class="privacy">I am handing this n8n workflow over to a client. What is really wrong with it, so that it would hurt the client? Name the step and what goes wrong. Only real faults, no general advice. If nothing is wrong, say so.</p>
