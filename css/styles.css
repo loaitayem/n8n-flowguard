@@ -43,3 +43,12 @@ td .fix { display: block; color: var(--mut); font-size: .9em; }
 .state { font-weight: 600; }
 footer { color: var(--mut); font-size: .9rem; padding-bottom: 32px; margin-top: 24px; }
 footer a { color: inherit; }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; margin: 12px 0; align-items: start; }
+.compare[hidden] { display: none; }
+.compare > div { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--ok); border-radius: 8px; padding: 4px 14px 10px; }
+.compare > .open { border-top-color: var(--warn); }
+.compare ul { list-style: none; margin: 0; padding: 0; }
+.compare li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.compare li:first-child { border-top: 0; }
+.compare .msg { display: block; }
+.compare .fix { display: block; color: var(--mut); font-size: .9em; }
