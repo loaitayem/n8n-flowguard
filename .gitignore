@@ -1,0 +1,17 @@
+# Local secrets, keys, and credentials (public repo — never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+*.secret.*
+*credentials*
+id_ed25519*
+id_rsa*
+
+# OS & local tooling artifacts
+.DS_Store
+Thumbs.db
+node_modules/
